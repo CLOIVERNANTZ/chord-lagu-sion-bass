@@ -21,6 +21,7 @@ import {
   parseChordTokens,
   buildChordLineFromTokens,
   convertNumberChordToken,
+  autoAlignChordsToLyric,
 } from '../utils/chordConverter'
 
 const props = defineProps({
@@ -50,9 +51,9 @@ const showConfirmDelete = ref(false)
 // Raw text editor ref
 const textareaRef = ref(null)
 
-// Quick bass buttons requested by user + essential modifiers
+// Quick bass buttons requested by user + essential modifiers including octave dot (.)
 const PRIMARY_QUICK_CHORDS = ['1', '2', '3', '4', '#4', '5', '6', '7', '/']
-const MODIFIER_CHORDS = ['m', 'b', 'dim', '7']
+const MODIFIER_CHORDS = ['.', 'm', 'b', 'dim', '7']
 
 // Cell width in pixels for visual alignment grid (wide enough for crisp monospace + thumb tap)
 const CELL_PX = 14
@@ -265,7 +266,16 @@ function applyModifierVisual(mod) {
   const [rootPart, bassPart] = current.text.split('/')
   let nextText = current.text
 
-  if (mod === '7') {
+  if (mod === '.') {
+    // Toggle trailing octave dot on bass part if slash chord, else on root part
+    if (bassPart !== undefined && bassPart.length > 0) {
+      const nextBass = bassPart.endsWith('.') ? bassPart.slice(0, -1) : bassPart + '.'
+      nextText = `${rootPart}/${nextBass}`
+    } else {
+      const nextRoot = rootPart.endsWith('.') ? rootPart.slice(0, -1) : rootPart + '.'
+      nextText = bassPart !== undefined ? `${nextRoot}/${bassPart}` : nextRoot
+    }
+  } else if (mod === '7') {
     const nextRoot = rootPart.endsWith('7') && rootPart.length > 1 ? rootPart.slice(0, -1) : rootPart + '7'
     nextText = bassPart !== undefined ? `${nextRoot}/${bassPart}` : nextRoot
   } else {
@@ -275,6 +285,17 @@ function applyModifierVisual(mod) {
 
   tokens[idx].text = nextText
   updateBlockTokens(selectedBlockIdx.value, tokens, current.col, nextText)
+}
+
+function autoAlignVisualBlocks() {
+  blocks.value = blocks.value.map((b) => {
+    if (b.type === 'pair' && b.chords && b.chords.trim()) {
+      return { ...b, chords: autoAlignChordsToLyric(b.chords, b.lyrics) }
+    }
+    return b
+  })
+  selectedTokenUid.value = null
+  syncBlocksToRaw()
 }
 
 function applyCustomToken() {
@@ -824,6 +845,15 @@ function handleSave() {
         >
           <Plus class="w-3.5 h-3.5" />
           Tambah Reff
+        </button>
+        <button
+          type="button"
+          @click="autoAlignVisualBlocks"
+          class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-sky-600 dark:text-sky-400 hover:bg-sky-500/10 transition-colors cursor-pointer"
+          title="Sebar spasi angka bass secara otomatis di atas lirik"
+        >
+          <Sparkles class="w-3.5 h-3.5" />
+          Auto-Rapikan
         </button>
 
         <div class="ml-auto">

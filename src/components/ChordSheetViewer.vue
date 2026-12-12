@@ -14,6 +14,8 @@ const props = defineProps({
   fontSize: { type: Number, default: 15 },
   smartWrap: { type: Boolean, default: true },
   isStageMode: { type: Boolean, default: false },
+  fullVertical: { type: Boolean, default: false },
+  showLegend: { type: Boolean, default: true },
 })
 
 const sheetContainerRef = ref(null)
@@ -83,10 +85,11 @@ const parsedBlocks = computed(() => {
 </script>
 
 <template>
-  <div class="space-y-4">
-    <!-- Scale Reference Strip: instant visual guide for Do = ActiveKey -->
+  <div :class="fullVertical ? 'space-y-2.5' : 'space-y-3'">
+    <!-- Scale Reference Strip (optional / hidden in ultra-clean Full Vertical mode) -->
     <div
-      class="flex items-center gap-1.5 overflow-x-auto thin-scroll py-2 px-3 rounded-xl border text-xs transition-colors"
+      v-if="showLegend && !fullVertical"
+      class="flex items-center gap-1.5 overflow-x-auto thin-scroll py-1.5 px-3 rounded-xl border text-xs transition-colors"
       :class="
         isStageMode
           ? 'bg-slate-900/80 border-slate-800 text-slate-300'
@@ -128,11 +131,13 @@ const parsedBlocks = computed(() => {
     <!-- Main Monospace Chord + Lyric Sheet -->
     <div
       ref="sheetContainerRef"
-      class="w-full rounded-2xl border px-3.5 py-5 sm:px-6 sm:py-6 transition-colors"
+      class="w-full transition-colors"
       :class="
-        isStageMode
-          ? 'bg-slate-900/95 border-slate-800 shadow-lg shadow-black/30'
-          : 'bg-white border-slate-200/90 shadow-sm shadow-slate-900/5'
+        fullVertical
+          ? 'px-1 py-2'
+          : isStageMode
+            ? 'rounded-2xl border px-3.5 py-5 sm:px-6 sm:py-6 bg-slate-900/95 border-slate-800 shadow-lg shadow-black/30'
+            : 'rounded-2xl border px-3.5 py-5 sm:px-6 sm:py-6 bg-white border-slate-200/90 shadow-sm shadow-slate-900/5'
       "
     >
       <div

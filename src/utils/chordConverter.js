@@ -448,3 +448,163 @@ export function buildChordLineFromTokens(tokens) {
   }
   return line
 }
+
+/**
+ * Splits stuck bass tokens such as "4.3." -> ["4.", "3."] while keeping slash chords ("5/7") intact.
+ */
+export function splitChordTokensClean(rawChordLine) {
+  if (!rawChordLine || !rawChordLine.trim()) return []
+  // Separate adjacent dotted numbers like "4.3." -> "4. 3."
+  const spaced = rawChordLine.replace(/([1-7][.'])(?=[#b]?[1-7])/g, '$1 ')
+  return spaced.trim().split(/\s+/).filter(Boolean)
+}
+
+/**
+ * Evenly aligns a list of bass chord tokens across the words/positions of a lyric line
+ * so users who type "1 4 5 1" without manual spaces immediately get clean syllable alignment.
+ */
+export function autoAlignChordsToLyric(rawChordLine, lyricLine) {
+  const tokens = splitChordTokensClean(rawChordLine)
+  if (tokens.length === 0) return ''
+  const lyric = (lyricLine || '').trimEnd()
+  if (!lyric) return tokens.join('   ')
+
+  // If the user already put wide manual spacing (3+ consecutive spaces), only fix stuck tokens
+  if (/\s{3,}/.test(rawChordLine)) {
+    return rawChordLine.replace(/([1-7][.'])(?=[#b]?[1-7])/g, '$1 ').replace(/\s+$/, '')
+  }
+
+  // Find word start positions in the lyric line
+  const wordStarts = []
+  const wordRe = /\S+/g
+  let m
+  while ((m = wordRe.exec(lyric)) !== null) {
+    wordStarts.push(m.index)
+  }
+
+  const placed = []
+  const totalLen = Math.max(lyric.length, tokens.length * 3)
+
+  if (tokens.length === 1) {
+    placed.push({ text: tokens[0], col: 0 })
+  } else if (wordStarts.length >= tokens.length) {
+    // Map each chord proportionally onto word starts
+    for (let i = 0; i < tokens.length; i++) {
+      const wIdx =
+        i === tokens.length - 1
+          ? wordStarts.length - 1
+          : Math.round((i * (wordStarts.length - 1)) / (tokens.length - 1))
+      placed.push({ text: tokens[i], col: wordStarts[wIdx] })
+    }
+  } else {
+    // Spread chords smoothly across the full lyric width
+    const lastPos = Math.max(0, lyric.length - 2)
+    for (let i = 0; i < tokens.length; i++) {
+      const col = Math.round((i * lastPos) / Math.max(1, tokens.length - 1))
+      placed.push({ text: tokens[i], col })
+    }
+  }
+
+  return buildChordLineFromTokens(placed)
+}
+
+/**
+ * Smart Quick-Paste parser for WhatsApp / Notes song messages, e.g.:
+ *   LS NO 517
+ *   DO=D
+ *   1 7. 1. 4.3. 2. 5. 1
+ *   Dengar ya Tuhan kami berdo. a
+ */
+export function parseQuickPasteSong(rawText) {
+  const rawLines = (rawText || '').replace(/\r\n/g, '\n').split('\n')
+  let number = ''
+  let title = ''
+  let key = ''
+  let timeSignature = ''
+  const bodyLines = []
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]
+    const trimmed = line.trim()
+
+    // Detect "LS NO 517" or "No: 517 | Judul: ... | Do = D"
+    if (bodyLines.length === 0 && trimmed) {
+      const pipeMatch = trimmed.match(/no\.?\s*:?\s*(\d+[a-z]?)/i)
+      if (!number && /^(ls|lagu\s*sion|no\.?)/i.test(trimmed) && pipeMatch) {
+        number = pipeMatch[1]
+        const titleInPipe = trimmed.match(/judul\s*:?\s*([^|]+)/i)
+        if (titleInPipe) title = titleInPipe[1].trim()
+        const keyInPipe = trimmed.match(/do\s*=\s*([A-G][b#]?)/i)
+        if (keyInPipe) key = normalizeKeyName(keyInPipe[1])
+        const tsInPipe = trimmed.match(/birama\s*:?\s*(\d+\/\d+)/i)
+        if (tsInPipe) timeSignature = tsInPipe[1]
+        // Also check leftover title after number e.g. "LS 517 Dengar Ya Tuhan"
+        if (!title && !trimmed.includes('|')) {
+          const rest = trimmed.replace(/^(?:ls|lagu\s*sion)?\s*(?:no\.?\s*:?\s*)?\d+[a-z]?\s*[-–|:.]?\s*/i, '').trim()
+          if (rest && !/^do\s*=/i.test(rest)) title = rest
+        }
+        continue
+      }
+
+      const keyOnly = trimmed.match(/^do\s*=\s*([A-G][b#]?)(?:\s*[|,·]\s*(?:birama\s*:?\s*)?(\d+\/\d+))?$/i)
+      if (!key && keyOnly) {
+        key = normalizeKeyName(keyOnly[1])
+        if (keyOnly[2]) timeSignature = keyOnly[2]
+        continue
+      }
+
+      const tsOnly = trimmed.match(/^birama\s*:?\s*(\d+\/\d+)$/i)
+      if (!timeSignature && tsOnly) {
+        timeSignature = tsOnly[1]
+        continue
+      }
+    }
+
+    bodyLines.push(line)
+  }
+
+  // Clean leading empty lines
+  while (bodyLines.length > 0 && !bodyLines[0].trim()) bodyLines.shift()
+
+  // Split stuck tokens on candidate chord lines and auto-align paired lines
+  const normalizedLines = bodyLines.map((ln) => {
+    const spaced = ln.replace(/([1-7][.'])(?=[#b]?[1-7])/g, '$1 ')
+    return isChordLine(spaced) ? spaced : ln
+  })
+
+  const blocks = parseSongContent(normalizedLines.join('\n'))
+  const alignedBlocks = blocks.map((b) => {
+    if (b.type === 'pair' && b.chords && b.lyrics) {
+      return {
+        ...b,
+        chords: autoAlignChordsToLyric(b.chords, b.lyrics),
+      }
+    }
+    return b
+  })
+
+  // Fallback title from first lyric line if user didn't provide one
+  if (!title) {
+    const firstPair = alignedBlocks.find((b) => b.type === 'pair' && b.lyrics.trim())
+    if (firstPair) {
+      const words = firstPair.lyrics.replace(/[.,!?]+/g, ' ').trim().split(/\s+/).slice(0, 4)
+      title = words.join(' ')
+    }
+  }
+
+  return {
+    number,
+    title,
+    key: KEYS.includes(key) ? key : '',
+    timeSignature: TIME_SIGNATURES.includes(timeSignature) ? timeSignature : '',
+    content: serializeSongBlocks(alignedBlocks),
+  }
+}
+
+function normalizeKeyName(raw) {
+  if (!raw) return ''
+  const upper = raw[0].toUpperCase() + (raw.slice(1) || '').toLowerCase()
+  const sharpToFlat = { 'C#': 'Db', 'D#': 'Eb', 'F#': 'Gb', 'G#': 'Ab', 'A#': 'Bb' }
+  return sharpToFlat[upper] || upper
+}
+

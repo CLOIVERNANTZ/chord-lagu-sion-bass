@@ -18,13 +18,15 @@ import {
   Cloud,
   RefreshCw,
   UploadCloud,
+  Maximize2,
+  Minimize2,
 } from 'lucide-vue-next'
 import { KEYS, transposeKey, getSemitoneDiff } from '../utils/chordConverter'
 import ChordSheetViewer from './ChordSheetViewer.vue'
 
 const props = defineProps({
   songs: { type: Array, required: true },
-  rundown: { type: Array, required: true }, // [{ id, order, label, songId, pinned }]
+  rundown: { type: Array, required: true },
   isStageMode: { type: Boolean, default: false },
   fontSize: { type: Number, default: 15 },
   notationMode: { type: String, default: 'angka' },
@@ -33,12 +35,14 @@ const props = defineProps({
   cloudConnected: { type: Boolean, default: false },
   cloudBusy: { type: Boolean, default: false },
   lastSyncText: { type: String, default: '' },
+  fullVertical: { type: Boolean, default: false },
 })
 
 const emit = defineEmits([
   'update:rundown',
   'update:notationMode',
   'update:smartWrap',
+  'update:fullVertical',
   'set-transpose',
   'edit-song',
   'open-add-song',
@@ -49,8 +53,29 @@ const emit = defineEmits([
 
 const subMode = ref('play') // 'play' | 'manage'
 const currentIndex = ref(0)
+const showQuickJumpSheet = ref(false)
 
-// Sort rundown items strictly by numeric `order` (ascending), preserving creation order on ties
+// Touch swipe support for effortless Prev/Next on phone in Full Vertical mode
+let touchStartX = 0
+let touchStartY = 0
+
+function onTouchStart(e) {
+  if (!e.touches || e.touches.length !== 1) return
+  touchStartX = e.touches[0].clientX
+  touchStartY = e.touches[0].clientY
+}
+
+function onTouchEnd(e) {
+  if (!e.changedTouches || e.changedTouches.length !== 1) return
+  const dx = e.changedTouches[0].clientX - touchStartX
+  const dy = e.changedTouches[0].clientY - touchStartY
+  // Only trigger horizontal swipe if clearly horizontal and > 70px
+  if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+    if (dx < 0) goNext()
+    else goPrev()
+  }
+}
+
 const sortedRundown = computed(() => {
   return [...props.rundown].sort((a, b) => {
     const oa = Number(a.order)
@@ -62,9 +87,7 @@ const sortedRundown = computed(() => {
 
 const songsById = computed(() => {
   const map = new Map()
-  for (const s of props.songs) {
-    map.set(s.id, s)
-  }
+  for (const s of props.songs) map.set(s.id, s)
   return map
 })
 
@@ -80,11 +103,15 @@ const sortedSongs = computed(() => {
 watch(
   () => sortedRundown.value.length,
   (len) => {
-    if (len === 0) {
-      currentIndex.value = 0
-    } else if (currentIndex.value >= len) {
-      currentIndex.value = len - 1
-    }
+    if (len === 0) currentIndex.value = 0
+    else if (currentIndex.value >= len) currentIndex.value = len - 1
+  }
+)
+
+watch(
+  () => props.fullVertical,
+  (isFull) => {
+    if (isFull) subMode.value = 'play'
   }
 )
 
@@ -150,10 +177,10 @@ function goNext() {
 function jumpToSlot(idx) {
   currentIndex.value = idx
   subMode.value = 'play'
+  showQuickJumpSheet.value = false
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
-// Rundown CRUD & Ordering helpers
 function updateSlot(slotId, patch) {
   const next = props.rundown.map((item) =>
     item.id === slotId ? { ...item, ...patch } : item
@@ -167,14 +194,16 @@ function addSlot() {
     return !Number.isNaN(n) && n > acc ? n : acc
   }, 0)
   const nextOrder = maxOrder + 1
-  const newItem = {
-    id: `rd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    order: nextOrder,
-    label: `Lagu ${nextOrder}`,
-    songId: '',
-    pinned: false,
-  }
-  emit('update:rundown', [...props.rundown, newItem])
+  emit('update:rundown', [
+    ...props.rundown,
+    {
+      id: `rd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      order: nextOrder,
+      label: `Lagu ${nextOrder}`,
+      songId: '',
+      pinned: false,
+    },
+  ])
 }
 
 function createSixSlotTemplate() {
@@ -200,14 +229,14 @@ function createSixSlotTemplate() {
       })
     }
   }
-  if (added.length > 0) {
-    emit('update:rundown', [...existing, ...added])
-  }
+  if (added.length > 0) emit('update:rundown', [...existing, ...added])
 }
 
 function removeSlot(slotId) {
-  const next = props.rundown.filter((item) => item.id !== slotId)
-  emit('update:rundown', next)
+  emit(
+    'update:rundown',
+    props.rundown.filter((item) => item.id !== slotId)
+  )
 }
 
 function swapOrder(sortedIdx, delta) {
@@ -218,12 +247,10 @@ function swapOrder(sortedIdx, delta) {
   const b = list[targetIdx]
   const orderA = Number(a.order)
   const orderB = Number(b.order)
-  // If same number, separate them cleanly
   const newOrderForA = orderA === orderB ? orderB + delta : orderB
-  const newOrderForB = orderA === orderB ? orderA : orderA
   const next = props.rundown.map((item) => {
     if (item.id === a.id) return { ...item, order: newOrderForA }
-    if (item.id === b.id) return { ...item, order: newOrderForB }
+    if (item.id === b.id) return { ...item, order: orderA }
     return item
   })
   emit('update:rundown', next)
@@ -231,92 +258,608 @@ function swapOrder(sortedIdx, delta) {
 
 function normalizeOrders() {
   const orderedIds = sortedRundown.value.map((x) => x.id)
-  const next = props.rundown.map((item) => ({
-    ...item,
-    order: orderedIds.indexOf(item.id) + 1,
-  }))
-  emit('update:rundown', next)
+  emit(
+    'update:rundown',
+    props.rundown.map((item) => ({
+      ...item,
+      order: orderedIds.indexOf(item.id) + 1,
+    }))
+  )
 }
 </script>
 
 <template>
-  <div class="space-y-4 pb-24 sm:pb-8">
-    <!-- Top Rundown Mode Switcher & Quick Slot Strip -->
-    <div
-      class="rounded-2xl border p-3.5 sm:p-4 space-y-3 transition-colors"
-      :class="
-        isStageMode
-          ? 'bg-slate-900/95 border-slate-800'
-          : 'bg-white border-slate-200/90 shadow-sm'
-      "
-    >
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <span
-            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold"
-            :class="
-              isStageMode
-                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
-                : 'bg-[#1e3a5f] text-white'
-            "
-          >
-            <ListOrdered class="w-3.5 h-3.5" />
-            Rundown Ibadah ({{ sortedRundown.length }})
-          </span>
+  <!-- ==================== MODE FULL VERTIKAL (BERSIH & FOKUS PANGGUNG) ==================== -->
+  <div
+    v-if="fullVertical"
+    class="min-h-[calc(100dvh-48px)] flex flex-col pb-20"
+    @touchstart.passive="onTouchStart"
+    @touchend.passive="onTouchEnd"
+  >
+    <div v-if="!currentSlot" class="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-3">
+      <p class="text-sm font-bold">Belum ada lagu di Rundown.</p>
+      <button
+        type="button"
+        @click="emit('update:fullVertical', false); subMode = 'manage'"
+        class="px-4 py-2 rounded-xl text-xs font-bold bg-sky-600 text-white cursor-pointer"
+      >
+        Atur Rundown
+      </button>
+    </div>
+
+    <div v-else class="flex-1 px-3.5 sm:px-6 pt-3 space-y-3 max-w-2xl w-full mx-auto">
+      <!-- Clean minimal vertical title header -->
+      <div
+        class="pb-2.5 border-b flex items-end justify-between gap-2"
+        :class="isStageMode ? 'border-slate-800/90' : 'border-slate-200/90'"
+      >
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider opacity-70">
+            <span :class="isStageMode ? 'text-amber-300' : 'text-sky-700'">
+              #{{ currentSlot.order }}
+            </span>
+            <span v-if="currentSlot.label">· {{ currentSlot.label }}</span>
+            <span v-if="currentSong">· LS {{ currentSong.number }}</span>
+          </div>
+          <h2 class="text-lg sm:text-xl font-extrabold leading-tight truncate mt-0.5">
+            {{ currentSong ? currentSong.title : '(Slot Kosong)' }}
+          </h2>
         </div>
 
-        <!-- Mode Play vs Atur Urutan -->
-        <div
-          class="inline-flex p-0.5 rounded-xl border text-xs font-bold"
-          :class="
-            isStageMode
-              ? 'bg-slate-950 border-slate-800'
-              : 'bg-slate-100 border-slate-200'
-          "
-        >
-          <button
-            id="btn-rundown-play"
-            type="button"
-            @click="subMode = 'play'"
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer"
+        <!-- Inline compact Do= & Angka/Huruf -->
+        <div v-if="currentSong" class="flex items-center gap-1.5 shrink-0">
+          <select
+            v-model="activeKey"
+            aria-label="Nada Dasar"
+            class="rounded-lg border px-1.5 py-1 font-chord text-xs font-extrabold cursor-pointer focus:outline-none"
             :class="
-              subMode === 'play'
-                ? isStageMode
-                  ? 'bg-amber-400 text-slate-950'
-                  : 'bg-[#1e3a5f] text-white'
-                : isStageMode
-                  ? 'text-slate-400 hover:text-slate-200'
-                  : 'text-slate-600 hover:text-slate-900'
+              isStageMode
+                ? 'bg-slate-900 border-slate-700 text-amber-300'
+                : 'bg-white border-slate-300 text-sky-700'
             "
           >
-            <Play class="w-3.5 h-3.5" />
-            Main (Prev/Next)
-          </button>
+            <option
+              v-for="k in KEYS"
+              :key="k"
+              :value="k"
+              :class="isStageMode ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'"
+            >
+              Do={{ k }}
+            </option>
+          </select>
           <button
-            id="btn-rundown-manage"
             type="button"
-            @click="subMode = 'manage'"
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer"
+            @click="emit('update:notationMode', notationMode === 'angka' ? 'huruf' : 'angka')"
+            class="px-2 py-1 rounded-lg border font-chord text-xs font-extrabold cursor-pointer"
             :class="
-              subMode === 'manage'
-                ? isStageMode
-                  ? 'bg-amber-400 text-slate-950'
-                  : 'bg-[#1e3a5f] text-white'
-                : isStageMode
-                  ? 'text-slate-400 hover:text-slate-200'
-                  : 'text-slate-600 hover:text-slate-900'
+              isStageMode
+                ? 'bg-slate-900 border-slate-700 text-sky-300'
+                : 'bg-slate-100 border-slate-300 text-slate-800'
             "
+            title="Ganti Notasi Angka / Chord Huruf"
           >
-            <ListOrdered class="w-3.5 h-3.5" />
-            Atur Urutan
+            {{ notationMode === 'angka' ? '123' : 'ABC' }}
           </button>
         </div>
       </div>
 
-      <!-- Rundown-First Cloud Sync Bar -->
+      <!-- Borderless Pure Vertical Chord Sheet -->
+      <ChordSheetViewer
+        v-if="currentSong"
+        :song="currentSong"
+        :active-key="activeKey"
+        :notation-mode="notationMode"
+        :font-size="fontSize"
+        :smart-wrap="smartWrap"
+        :is-stage-mode="isStageMode"
+        :full-vertical="true"
+        :show-legend="false"
+      />
+
+      <!-- Empty slot quick assign inside Full Vertical -->
+      <div v-else class="py-10 text-center space-y-3">
+        <p class="text-sm opacity-70">Pilih lagu untuk slot #{{ currentSlot.order }}:</p>
+        <select
+          :value="currentSlot.songId"
+          @change="updateSlot(currentSlot.id, { songId: $event.target.value })"
+          class="w-full max-w-xs rounded-xl border px-3 py-2 text-sm font-semibold"
+          :class="
+            isStageMode
+              ? 'bg-slate-900 border-slate-700 text-white'
+              : 'bg-white border-slate-300 text-slate-900'
+          "
+        >
+          <option value="">-- Pilih Lagu Sion --</option>
+          <option v-for="s in sortedSongs" :key="s.id" :value="s.id">
+            No. {{ s.number }} — {{ s.title }} (Do={{ s.key }})
+          </option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Ultra-clean Sticky Bottom Prev / Jump / Next Bar -->
+    <div
+      v-if="sortedRundown.length > 0"
+      class="fixed bottom-0 inset-x-0 z-30 border-t backdrop-blur-md"
+      :class="
+        isStageMode
+          ? 'bg-[#090f1d]/95 border-slate-800'
+          : 'bg-white/95 border-slate-200'
+      "
+    >
+      <div class="max-w-2xl mx-auto px-3 py-2 flex items-center justify-between gap-2">
+        <button
+          id="btn-fv-prev"
+          type="button"
+          @click="goPrev"
+          :disabled="!prevSlot"
+          class="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl text-xs font-bold border cursor-pointer disabled:opacity-30"
+          :class="
+            isStageMode
+              ? 'bg-slate-900 border-slate-700 text-slate-100'
+              : 'bg-slate-100 border-slate-200 text-slate-800'
+          "
+        >
+          <ChevronLeft class="w-4 h-4" />
+          <span>Prev</span>
+        </button>
+
+        <button
+          type="button"
+          @click="showQuickJumpSheet = !showQuickJumpSheet"
+          class="flex-1 min-w-0 px-2 py-1.5 rounded-xl text-center cursor-pointer transition-colors"
+          :class="isStageMode ? 'hover:bg-slate-800/80' : 'hover:bg-slate-100'"
+        >
+          <div class="text-xs font-extrabold" :class="isStageMode ? 'text-amber-300' : 'text-[#1e3a5f]'">
+            {{ currentIndex + 1 }} / {{ sortedRundown.length }}
+          </div>
+          <div class="text-[10px] opacity-65 truncate">
+            {{
+              nextSlot
+                ? `Next: #${nextSlot.order} ${getSlotSong(nextSlot)?.title || nextSlot.label || ''}`
+                : 'Akhir Rundown · Ketuk daftar'
+            }}
+          </div>
+        </button>
+
+        <button
+          id="btn-fv-next"
+          type="button"
+          @click="goNext"
+          :disabled="!nextSlot"
+          class="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-30"
+          :class="isStageMode ? 'bg-sky-600 text-white' : 'bg-[#1e3a5f] text-white'"
+        >
+          <span>Next</span>
+          <ChevronRight class="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+
+    <!-- Quick Jump Bottom Sheet in Full Vertical -->
+    <div
+      v-if="showQuickJumpSheet"
+      class="fixed inset-0 z-40 flex items-end justify-center bg-slate-950/60"
+      @click.self="showQuickJumpSheet = false"
+    >
       <div
-        class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t text-xs"
-        :class="isStageMode ? 'border-slate-800' : 'border-slate-100'"
+        class="w-full max-w-md rounded-t-2xl border p-4 space-y-2 max-h-[65dvh] overflow-y-auto thin-scroll"
+        :class="
+          isStageMode
+            ? 'bg-slate-900 border-slate-800 text-slate-100'
+            : 'bg-white border-slate-200 text-slate-900'
+        "
+      >
+        <div class="flex items-center justify-between pb-1">
+          <span class="text-xs font-bold uppercase tracking-wider opacity-70">Pilih Urutan Rundown</span>
+          <button
+            type="button"
+            @click="showQuickJumpSheet = false"
+            class="text-xs font-bold opacity-65 cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
+        <button
+          v-for="(slot, idx) in sortedRundown"
+          :key="`qj-${slot.id}`"
+          type="button"
+          @click="jumpToSlot(idx)"
+          class="w-full flex items-center gap-2.5 p-2.5 rounded-xl border text-left cursor-pointer"
+          :class="
+            currentIndex === idx
+              ? isStageMode
+                ? 'bg-amber-400/15 border-amber-400/50 text-amber-200'
+                : 'bg-[#1e3a5f] border-[#1e3a5f] text-white'
+              : isStageMode
+                ? 'bg-slate-950 border-slate-800 text-slate-300'
+                : 'bg-slate-50 border-slate-200 text-slate-800'
+          "
+        >
+          <span class="font-chord text-xs font-extrabold w-6 text-center">#{{ slot.order }}</span>
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-bold truncate">
+              {{
+                getSlotSong(slot)
+                  ? `${getSlotSong(slot).number} · ${getSlotSong(slot).title}`
+                  : slot.label || '(Kosong)'
+              }}
+            </div>
+            <div v-if="slot.label" class="text-[11px] opacity-65 truncate">{{ slot.label }}</div>
+          </div>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODE NORMAL (RINGKAS & VERTIKAL) ==================== -->
+  <div v-else class="space-y-3 pb-24 sm:pb-8">
+    <!-- Slim Action Strip: Main / Atur Urutan + Full Vertikal + Tambah Lagu -->
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div
+        class="inline-flex p-0.5 rounded-xl border text-xs font-bold"
+        :class="
+          isStageMode
+            ? 'bg-slate-900 border-slate-800'
+            : 'bg-white border-slate-200 shadow-2xs'
+        "
+      >
+        <button
+          id="btn-rundown-play"
+          type="button"
+          @click="subMode = 'play'"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer"
+          :class="
+            subMode === 'play'
+              ? isStageMode
+                ? 'bg-amber-400 text-slate-950'
+                : 'bg-[#1e3a5f] text-white'
+              : isStageMode
+                ? 'text-slate-400 hover:text-slate-200'
+                : 'text-slate-600 hover:text-slate-900'
+          "
+        >
+          <Play class="w-3.5 h-3.5" />
+          Main
+        </button>
+        <button
+          id="btn-rundown-manage"
+          type="button"
+          @click="subMode = 'manage'"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer"
+          :class="
+            subMode === 'manage'
+              ? isStageMode
+                ? 'bg-amber-400 text-slate-950'
+                : 'bg-[#1e3a5f] text-white'
+              : isStageMode
+                ? 'text-slate-400 hover:text-slate-200'
+                : 'text-slate-600 hover:text-slate-900'
+          "
+        >
+          <ListOrdered class="w-3.5 h-3.5" />
+          Atur ({{ sortedRundown.length }})
+        </button>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <button
+          id="btn-enter-full-vertical"
+          type="button"
+          @click="emit('update:fullVertical', true)"
+          class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border cursor-pointer transition-colors"
+          :class="
+            isStageMode
+              ? 'bg-slate-900 border-slate-700 text-amber-300 hover:bg-slate-800'
+              : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 shadow-2xs'
+          "
+          title="Buka tampilan Full Vertikal bebas gangguan"
+        >
+          <Maximize2 class="w-3.5 h-3.5" />
+          <span>Full Vertikal</span>
+        </button>
+
+        <button
+          id="btn-rd-new-song"
+          type="button"
+          @click="emit('open-add-song')"
+          class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer shadow-2xs"
+        >
+          <Plus class="w-3.5 h-3.5" />
+          <span>Buat Lagu</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- ==================== SUB-MODE 1: PLAY (PREV / NEXT) ==================== -->
+    <template v-if="subMode === 'play'">
+      <div
+        v-if="sortedRundown.length === 0"
+        class="rounded-2xl border p-8 text-center space-y-3"
+        :class="
+          isStageMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+        "
+      >
+        <ListOrdered class="w-10 h-10 mx-auto opacity-40" />
+        <p class="text-sm font-bold">Belum ada lagu di Rundown.</p>
+        <button
+          type="button"
+          @click="subMode = 'manage'"
+          class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-sky-600 text-white cursor-pointer"
+        >
+          <Plus class="w-4 h-4" />
+          Atur Rundown Sekarang
+        </button>
+      </div>
+
+      <template v-else-if="currentSlot">
+        <!-- Single Unified Compact Song + Prev/Next Card -->
+        <div
+          class="rounded-2xl border p-3.5 sm:p-4 space-y-3 transition-colors"
+          :class="
+            isStageMode
+              ? 'bg-slate-900/95 border-slate-800'
+              : 'bg-white border-slate-200/90 shadow-sm'
+          "
+        >
+          <!-- Row 1: Prev | Slot # & Title | Next -->
+          <div class="flex items-center justify-between gap-2">
+            <button
+              id="btn-rundown-prev"
+              type="button"
+              @click="goPrev"
+              :disabled="!prevSlot"
+              class="inline-flex items-center gap-0.5 px-2.5 py-2 rounded-xl text-xs font-bold border cursor-pointer disabled:opacity-30"
+              :class="
+                isStageMode
+                  ? 'bg-slate-800 border-slate-700 text-slate-100'
+                  : 'bg-slate-100 border-slate-200 text-slate-800'
+              "
+            >
+              <ChevronLeft class="w-4 h-4" />
+              <span>Prev</span>
+            </button>
+
+            <div class="text-center min-w-0 px-1 flex-1">
+              <div
+                class="text-[11px] font-extrabold uppercase tracking-wider"
+                :class="isStageMode ? 'text-amber-300' : 'text-sky-700'"
+              >
+                No. {{ currentSlot.order }} · {{ currentIndex + 1 }}/{{ sortedRundown.length }}
+                <span v-if="currentSlot.label" class="opacity-75">· {{ currentSlot.label }}</span>
+              </div>
+              <h2 class="text-base sm:text-xl font-extrabold leading-tight truncate mt-0.5">
+                <template v-if="currentSong">
+                  {{ currentSong.number }}. {{ currentSong.title }}
+                </template>
+                <template v-else>(Slot Kosong)</template>
+              </h2>
+            </div>
+
+            <button
+              id="btn-rundown-next"
+              type="button"
+              @click="goNext"
+              :disabled="!nextSlot"
+              class="inline-flex items-center gap-0.5 px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-30"
+              :class="isStageMode ? 'bg-sky-600 text-white' : 'bg-[#1e3a5f] text-white'"
+            >
+              <span>Next</span>
+              <ChevronRight class="w-4 h-4" />
+            </button>
+          </div>
+
+          <!-- Row 2: Compact Transpose + Angka/Huruf + Edit -->
+          <div
+            v-if="currentSong"
+            class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t"
+            :class="isStageMode ? 'border-slate-800' : 'border-slate-100'"
+          >
+            <div class="flex items-center gap-1">
+              <div
+                class="inline-flex items-center rounded-xl border p-0.5"
+                :class="
+                  isStageMode
+                    ? 'bg-slate-950 border-slate-800'
+                    : 'bg-slate-50 border-slate-200'
+                "
+              >
+                <button
+                  type="button"
+                  @click="stepTranspose(-1)"
+                  class="p-1 rounded-lg cursor-pointer"
+                  title="Turunkan ½ nada"
+                >
+                  <ChevronLeft class="w-3.5 h-3.5" />
+                </button>
+                <label class="inline-flex items-center px-1 gap-0.5 text-xs font-bold">
+                  <span class="opacity-65">Do=</span>
+                  <select
+                    v-model="activeKey"
+                    class="bg-transparent font-chord font-extrabold text-xs focus:outline-none cursor-pointer"
+                    :class="isStageMode ? 'text-amber-300' : 'text-sky-700'"
+                  >
+                    <option
+                      v-for="k in KEYS"
+                      :key="k"
+                      :value="k"
+                      :class="isStageMode ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'"
+                    >
+                      {{ k }}
+                    </option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  @click="stepTranspose(1)"
+                  class="p-1 rounded-lg cursor-pointer"
+                  title="Naikkan ½ nada"
+                >
+                  <ChevronRight class="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <button
+                v-if="semitoneOffset !== 0"
+                type="button"
+                @click="resetTranspose"
+                class="p-1.5 rounded-lg text-sky-500 hover:bg-sky-500/10 cursor-pointer"
+                title="Reset nada asli"
+              >
+                <RotateCcw class="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div class="flex items-center gap-1.5">
+              <div
+                class="inline-flex p-0.5 rounded-xl border text-[11px] font-bold"
+                :class="
+                  isStageMode
+                    ? 'bg-slate-950 border-slate-800'
+                    : 'bg-slate-100 border-slate-200'
+                "
+              >
+                <button
+                  type="button"
+                  @click="emit('update:notationMode', 'angka')"
+                  class="px-2.5 py-1 rounded-lg cursor-pointer"
+                  :class="
+                    notationMode === 'angka'
+                      ? isStageMode
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-[#1e3a5f] text-white'
+                      : 'opacity-65'
+                  "
+                >
+                  Angka
+                </button>
+                <button
+                  type="button"
+                  @click="emit('update:notationMode', 'huruf')"
+                  class="px-2.5 py-1 rounded-lg cursor-pointer"
+                  :class="
+                    notationMode === 'huruf'
+                      ? isStageMode
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-[#1e3a5f] text-white'
+                      : 'opacity-65'
+                  "
+                >
+                  Huruf
+                </button>
+              </div>
+
+              <button
+                type="button"
+                @click="emit('edit-song', currentSong.id)"
+                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border cursor-pointer"
+                :class="
+                  isStageMode
+                    ? 'bg-slate-800 border-slate-700 text-sky-300'
+                    : 'bg-sky-50 border-sky-200 text-sky-800'
+                "
+              >
+                <Pencil class="w-3 h-3" />
+                <span>Edit</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Empty Slot Quick Picker -->
+          <div v-else class="pt-3 border-t text-center space-y-2.5" :class="isStageMode ? 'border-slate-800' : 'border-slate-100'">
+            <p class="text-xs opacity-70">Pilih lagu untuk slot No. {{ currentSlot.order }}:</p>
+            <select
+              :value="currentSlot.songId"
+              @change="updateSlot(currentSlot.id, { songId: $event.target.value })"
+              class="w-full max-w-sm rounded-xl border px-3 py-2 text-sm font-semibold"
+              :class="
+                isStageMode
+                  ? 'bg-slate-950 border-slate-700 text-white'
+                  : 'bg-slate-50 border-slate-300 text-slate-900'
+              "
+            >
+              <option value="">-- Pilih Lagu Sion --</option>
+              <option v-for="s in sortedSongs" :key="s.id" :value="s.id">
+                No. {{ s.number }} — {{ s.title }} (Do={{ s.key }})
+              </option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Chord Sheet Viewer -->
+        <ChordSheetViewer
+          v-if="currentSong"
+          :song="currentSong"
+          :active-key="activeKey"
+          :notation-mode="notationMode"
+          :font-size="fontSize"
+          :smart-wrap="smartWrap"
+          :is-stage-mode="isStageMode"
+        />
+
+        <!-- Compact Quick-Jump & Bottom Prev/Next Strip -->
+        <div
+          class="rounded-2xl border p-2.5 space-y-2"
+          :class="
+            isStageMode
+              ? 'bg-slate-900/95 border-slate-800'
+              : 'bg-white border-slate-200/90 shadow-sm'
+          "
+        >
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              @click="goPrev"
+              :disabled="!prevSlot"
+              class="flex items-center gap-1.5 p-2 rounded-xl border text-left cursor-pointer disabled:opacity-35"
+              :class="
+                isStageMode
+                  ? 'bg-slate-950 border-slate-800 text-slate-200'
+                  : 'bg-slate-50 border-slate-200 text-slate-800'
+              "
+            >
+              <ChevronLeft class="w-4 h-4 shrink-0" />
+              <div class="min-w-0">
+                <div class="text-[10px] font-bold uppercase opacity-60">Prev</div>
+                <div class="text-xs font-bold truncate">
+                  {{ prevSlot ? `#${prevSlot.order} ${getSlotSong(prevSlot)?.title || prevSlot.label || ''}` : 'Awal' }}
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              @click="goNext"
+              :disabled="!nextSlot"
+              class="flex items-center justify-end gap-1.5 p-2 rounded-xl border text-right cursor-pointer disabled:opacity-35"
+              :class="
+                isStageMode
+                  ? 'bg-sky-950/60 border-sky-700/60 text-sky-100'
+                  : 'bg-[#1e3a5f] border-[#1e3a5f] text-white'
+              "
+            >
+              <div class="min-w-0">
+                <div class="text-[10px] font-bold uppercase opacity-70">Next</div>
+                <div class="text-xs font-bold truncate">
+                  {{ nextSlot ? `#${nextSlot.order} ${getSlotSong(nextSlot)?.title || nextSlot.label || ''}` : 'Akhir' }}
+                </div>
+              </div>
+              <ChevronRight class="w-4 h-4 shrink-0" />
+            </button>
+          </div>
+        </div>
+      </template>
+    </template>
+
+    <!-- ==================== SUB-MODE 2: ATUR URUTAN + SINKRON SUPABASE ==================== -->
+    <template v-else>
+      <!-- Compact Cloud Sync Bar (lives cleanly inside Atur Urutan!) -->
+      <div
+        class="rounded-2xl border p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+        :class="
+          isStageMode
+            ? 'bg-slate-900/95 border-slate-800'
+            : 'bg-white border-slate-200/90 shadow-sm'
+        "
       >
         <div v-if="cloudConnected" class="flex items-center gap-1.5 min-w-0">
           <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
@@ -324,9 +867,9 @@ function normalizeOrders() {
             {{ lastSyncText || 'Supabase aktif · Hanya muat lagu Rundown' }}
           </span>
         </div>
-        <div v-else class="flex items-center gap-1.5 opacity-65">
+        <div v-else class="flex items-center gap-1.5 opacity-70">
           <Cloud class="w-3.5 h-3.5 shrink-0" />
-          <span>Mode Lokal · Hubungkan Supabase untuk sinkron antar HP</span>
+          <span>Mode Lokal</span>
         </div>
 
         <div class="flex items-center gap-1.5 shrink-0">
@@ -339,8 +882,8 @@ function normalizeOrders() {
               class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold border cursor-pointer disabled:opacity-50"
               :class="
                 isStageMode
-                  ? 'bg-slate-950 border-slate-700 text-sky-300 hover:bg-slate-800'
-                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  ? 'bg-slate-950 border-slate-700 text-sky-300'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
               "
             >
               <RefreshCw class="w-3.5 h-3.5" :class="cloudBusy ? 'animate-spin' : ''" />
@@ -351,7 +894,7 @@ function normalizeOrders() {
               type="button"
               :disabled="cloudBusy"
               @click="emit('cloud-publish')"
-              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer disabled:opacity-50"
+              class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg font-bold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer disabled:opacity-50"
             >
               <UploadCloud class="w-3.5 h-3.5" />
               <span>Terbitkan ke HP Lain</span>
@@ -365,8 +908,8 @@ function normalizeOrders() {
             class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold border cursor-pointer"
             :class="
               isStageMode
-                ? 'bg-sky-950/60 border-sky-700/70 text-sky-300 hover:bg-sky-900/60'
-                : 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
+                ? 'bg-sky-950/60 border-sky-700/70 text-sky-300'
+                : 'bg-sky-50 border-sky-200 text-sky-800'
             "
           >
             <Cloud class="w-3.5 h-3.5" />
@@ -375,469 +918,20 @@ function normalizeOrders() {
         </div>
       </div>
 
-      <!-- Numbered Quick-Jump Slot Strip (visible in Play mode when slots exist) -->
+      <!-- Editable Rundown Rows -->
       <div
-        v-if="subMode === 'play' && sortedRundown.length > 0"
-        class="flex items-center gap-1.5 overflow-x-auto thin-scroll pt-1 pb-0.5"
-      >
-        <button
-          v-for="(slot, idx) in sortedRundown"
-          :key="slot.id"
-          type="button"
-          @click="jumpToSlot(idx)"
-          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border shrink-0 transition-all cursor-pointer"
-          :class="
-            currentIndex === idx
-              ? isStageMode
-                ? 'bg-amber-400/20 border-amber-400/60 text-amber-200 ring-1 ring-amber-400/40'
-                : 'bg-sky-600 border-sky-600 text-white shadow-xs'
-              : isStageMode
-                ? 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-                : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-          "
-        >
-          <span
-            class="inline-flex items-center justify-center w-5 h-5 rounded-md font-chord text-[11px] font-extrabold"
-            :class="
-              currentIndex === idx
-                ? isStageMode
-                  ? 'bg-amber-400 text-slate-950'
-                  : 'bg-white/20 text-white'
-                : isStageMode
-                  ? 'bg-slate-800 text-sky-300'
-                  : 'bg-slate-200/80 text-slate-800'
-            "
-          >
-            {{ slot.order }}
-          </span>
-          <span class="max-w-[130px] truncate">
-            {{
-              getSlotSong(slot)
-                ? `${getSlotSong(slot).number} · ${getSlotSong(slot).title}`
-                : slot.label || '(Kosong)'
-            }}
-          </span>
-        </button>
-      </div>
-    </div>
-
-    <!-- ==================== SUB-MODE 1: PLAY (PREV / NEXT) ==================== -->
-    <template v-if="subMode === 'play'">
-      <!-- Empty Rundown State -->
-      <div
-        v-if="sortedRundown.length === 0"
-        class="rounded-2xl border p-8 text-center space-y-3"
-        :class="
-          isStageMode
-            ? 'bg-slate-900 border-slate-800'
-            : 'bg-white border-slate-200'
-        "
-      >
-        <ListOrdered class="w-10 h-10 mx-auto opacity-40" />
-        <p class="text-sm font-bold">Belum ada lagu di Rundown.</p>
-        <p class="text-xs opacity-65 max-w-sm mx-auto">
-          Tambahkan urutan lagu (No. 1, 2, 3, dst.) supaya saat pelayanan tinggal tekan Next &amp; Prev.
-        </p>
-        <button
-          type="button"
-          @click="subMode = 'manage'"
-          class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-sky-600 text-white cursor-pointer"
-        >
-          <Plus class="w-4 h-4" />
-          Atur Rundown Sekarang
-        </button>
-      </div>
-
-      <template v-else-if="currentSlot">
-        <!-- Prev / Next Navigation Header Card -->
-        <div
-          class="rounded-2xl border p-3.5 sm:p-5 space-y-4 transition-colors"
-          :class="
-            isStageMode
-              ? 'bg-slate-900/95 border-slate-800'
-              : 'bg-white border-slate-200/90 shadow-sm'
-          "
-        >
-          <!-- Top Prev / Position / Next Row -->
-          <div class="flex items-center justify-between gap-2">
-            <button
-              id="btn-rundown-prev"
-              type="button"
-              @click="goPrev"
-              :disabled="!prevSlot"
-              class="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-              :class="
-                isStageMode
-                  ? 'bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700'
-                  : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'
-              "
-            >
-              <ChevronLeft class="w-4 h-4" />
-              <span>Prev</span>
-            </button>
-
-            <div class="text-center min-w-0 px-1">
-              <div
-                class="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider"
-                :class="isStageMode ? 'text-amber-300' : 'text-sky-700'"
-              >
-                <span>No. {{ currentSlot.order }}</span>
-                <span class="opacity-45">·</span>
-                <span>{{ currentIndex + 1 }} / {{ sortedRundown.length }}</span>
-              </div>
-              <div
-                v-if="currentSlot.label"
-                class="text-[11px] font-semibold opacity-70 truncate"
-              >
-                {{ currentSlot.label }}
-              </div>
-            </div>
-
-            <button
-              id="btn-rundown-next"
-              type="button"
-              @click="goNext"
-              :disabled="!nextSlot"
-              class="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-              :class="
-                isStageMode
-                  ? 'bg-sky-600 hover:bg-sky-500 text-white'
-                  : 'bg-[#1e3a5f] hover:bg-[#162d4b] text-white'
-              "
-            >
-              <span>Next</span>
-              <ChevronRight class="w-4 h-4" />
-            </button>
-          </div>
-
-          <!-- Active Song Details inside this Rundown Slot -->
-          <template v-if="currentSong">
-            <div
-              class="pt-3 border-t flex items-start justify-between gap-3"
-              :class="isStageMode ? 'border-slate-800' : 'border-slate-100'"
-            >
-              <div class="min-w-0 space-y-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span
-                    class="inline-flex items-center px-2.5 py-0.5 rounded-lg font-chord text-xs font-extrabold"
-                    :class="
-                      isStageMode
-                        ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
-                        : 'bg-[#1e3a5f] text-white'
-                    "
-                  >
-                    Lagu Sion No. {{ currentSong.number }}
-                  </span>
-                  <span
-                    class="inline-flex items-center px-2 py-0.5 rounded-lg font-chord text-xs font-semibold border"
-                    :class="
-                      isStageMode
-                        ? 'bg-slate-950 border-slate-800 text-slate-300'
-                        : 'bg-slate-50 border-slate-200 text-slate-600'
-                    "
-                  >
-                    Birama {{ currentSong.timeSignature || '4/4' }}
-                  </span>
-                  <span
-                    v-if="semitoneOffset !== 0"
-                    class="inline-flex items-center px-2 py-0.5 rounded-lg text-[11px] font-bold"
-                    :class="
-                      isStageMode
-                        ? 'bg-amber-400/15 text-amber-300'
-                        : 'bg-amber-50 text-amber-700 border border-amber-200'
-                    "
-                  >
-                    Asli: {{ currentSong.key }} ({{ semitoneOffset > 0 ? '+' : '' }}{{ semitoneOffset }})
-                  </span>
-                </div>
-                <h2 class="text-xl sm:text-2xl font-extrabold tracking-tight leading-snug">
-                  {{ currentSong.title }}
-                </h2>
-              </div>
-
-              <button
-                type="button"
-                @click="emit('edit-song', currentSong.id)"
-                class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border shrink-0 cursor-pointer"
-                :class="
-                  isStageMode
-                    ? 'bg-slate-800 border-slate-700 text-sky-300 hover:bg-slate-700'
-                    : 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
-                "
-              >
-                <Pencil class="w-3.5 h-3.5" />
-                <span>Edit</span>
-              </button>
-            </div>
-
-            <!-- Transpose + Notation Controls -->
-            <div
-              class="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t"
-              :class="isStageMode ? 'border-slate-800' : 'border-slate-100'"
-            >
-              <div class="flex items-center gap-1.5 flex-wrap">
-                <div
-                  class="inline-flex items-center rounded-xl border p-0.5"
-                  :class="
-                    isStageMode
-                      ? 'bg-slate-950 border-slate-800'
-                      : 'bg-slate-50 border-slate-200'
-                  "
-                >
-                  <button
-                    type="button"
-                    @click="stepTranspose(-1)"
-                    class="p-1.5 rounded-lg cursor-pointer"
-                    :class="
-                      isStageMode
-                        ? 'hover:bg-slate-800 text-slate-300'
-                        : 'hover:bg-slate-200/70 text-slate-700'
-                    "
-                    title="Turunkan ½ nada"
-                  >
-                    <ChevronLeft class="w-4 h-4" />
-                  </button>
-                  <label class="inline-flex items-center px-1.5 gap-1 text-xs font-bold">
-                    <span class="opacity-65">Do =</span>
-                    <select
-                      v-model="activeKey"
-                      class="bg-transparent font-chord font-extrabold text-sm focus:outline-none cursor-pointer pr-1"
-                      :class="isStageMode ? 'text-amber-300' : 'text-sky-700'"
-                    >
-                      <option
-                        v-for="k in KEYS"
-                        :key="k"
-                        :value="k"
-                        :class="isStageMode ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'"
-                      >
-                        {{ k }}
-                      </option>
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    @click="stepTranspose(1)"
-                    class="p-1.5 rounded-lg cursor-pointer"
-                    :class="
-                      isStageMode
-                        ? 'hover:bg-slate-800 text-slate-300'
-                        : 'hover:bg-slate-200/70 text-slate-700'
-                    "
-                    title="Naikkan ½ nada"
-                  >
-                    <ChevronRight class="w-4 h-4" />
-                  </button>
-                </div>
-
-                <button
-                  v-if="semitoneOffset !== 0"
-                  type="button"
-                  @click="resetTranspose"
-                  class="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                  :class="
-                    isStageMode
-                      ? 'text-sky-400 hover:bg-slate-800'
-                      : 'text-sky-700 hover:bg-sky-50'
-                  "
-                >
-                  <RotateCcw class="w-3.5 h-3.5" />
-                  Reset
-                </button>
-              </div>
-
-              <div class="flex items-center gap-2 flex-wrap">
-                <div
-                  class="inline-flex p-0.5 rounded-xl border text-xs font-bold"
-                  :class="
-                    isStageMode
-                      ? 'bg-slate-950 border-slate-800'
-                      : 'bg-slate-100 border-slate-200'
-                  "
-                >
-                  <button
-                    type="button"
-                    @click="emit('update:notationMode', 'angka')"
-                    class="px-3 py-1.5 rounded-lg cursor-pointer"
-                    :class="
-                      notationMode === 'angka'
-                        ? isStageMode
-                          ? 'bg-amber-400 text-slate-950'
-                          : 'bg-[#1e3a5f] text-white'
-                        : isStageMode
-                          ? 'text-slate-400'
-                          : 'text-slate-600'
-                    "
-                  >
-                    Notasi Angka
-                  </button>
-                  <button
-                    type="button"
-                    @click="emit('update:notationMode', 'huruf')"
-                    class="px-3 py-1.5 rounded-lg cursor-pointer"
-                    :class="
-                      notationMode === 'huruf'
-                        ? isStageMode
-                          ? 'bg-amber-400 text-slate-950'
-                          : 'bg-[#1e3a5f] text-white'
-                        : isStageMode
-                          ? 'text-slate-400'
-                          : 'text-slate-600'
-                    "
-                  >
-                    Chord Huruf
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  @click="emit('update:smartWrap', !smartWrap)"
-                  class="p-2 rounded-xl border cursor-pointer"
-                  :class="
-                    smartWrap
-                      ? isStageMode
-                        ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
-                        : 'bg-sky-50 border-sky-200 text-sky-700'
-                      : isStageMode
-                        ? 'bg-slate-950 border-slate-800 text-slate-500'
-                        : 'bg-slate-50 border-slate-200 text-slate-400'
-                  "
-                  title="Auto-wrap rapi di layar HP"
-                >
-                  <WrapText class="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          </template>
-
-          <!-- Empty Slot Picker (if this rundown slot hasn't been assigned a song yet) -->
-          <div
-            v-else
-            class="pt-4 border-t text-center space-y-3"
-            :class="isStageMode ? 'border-slate-800' : 'border-slate-100'"
-          >
-            <Music2 class="w-8 h-8 mx-auto opacity-40" />
-            <p class="text-sm font-bold">
-              Slot No. {{ currentSlot.order }}
-              <span v-if="currentSlot.label">({{ currentSlot.label }})</span> belum diisi lagu
-            </p>
-            <div class="max-w-sm mx-auto flex items-center gap-2">
-              <select
-                :value="currentSlot.songId"
-                @change="updateSlot(currentSlot.id, { songId: $event.target.value })"
-                class="flex-1 rounded-xl border px-3 py-2 text-sm font-semibold"
-                :class="
-                  isStageMode
-                    ? 'bg-slate-950 border-slate-700 text-white'
-                    : 'bg-slate-50 border-slate-300 text-slate-900'
-                "
-              >
-                <option value="">-- Pilih Lagu Sion --</option>
-                <option v-for="s in sortedSongs" :key="s.id" :value="s.id">
-                  No. {{ s.number }} — {{ s.title }} (Do={{ s.key }})
-                </option>
-              </select>
-            </div>
-          </div>
-        </div>
-
-        <!-- Active Song Chord Sheet -->
-        <ChordSheetViewer
-          v-if="currentSong"
-          :song="currentSong"
-          :active-key="activeKey"
-          :notation-mode="notationMode"
-          :font-size="fontSize"
-          :smart-wrap="smartWrap"
-          :is-stage-mode="isStageMode"
-        />
-
-        <!-- Bottom Prev / Next Bar with Next Song Preview (Thumb-friendly on Stage!) -->
-        <div
-          class="rounded-2xl border p-3 grid grid-cols-2 gap-2.5 transition-colors"
-          :class="
-            isStageMode
-              ? 'bg-slate-900/95 border-slate-800'
-              : 'bg-white border-slate-200/90 shadow-sm'
-          "
-        >
-          <button
-            type="button"
-            @click="goPrev"
-            :disabled="!prevSlot"
-            class="flex items-center gap-2 p-2.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-            :class="
-              isStageMode
-                ? 'bg-slate-950 border-slate-800 hover:bg-slate-800 text-slate-200'
-                : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800'
-            "
-          >
-            <ChevronLeft class="w-5 h-5 shrink-0" />
-            <div class="min-w-0">
-              <div class="text-[10px] font-bold uppercase tracking-wider opacity-60">
-                Sebelumnya
-              </div>
-              <div class="text-xs font-bold truncate">
-                <template v-if="prevSlot">
-                  #{{ prevSlot.order }}
-                  {{
-                    getSlotSong(prevSlot)
-                      ? `${getSlotSong(prevSlot).number} · ${getSlotSong(prevSlot).title}`
-                      : prevSlot.label || '(Kosong)'
-                  }}
-                </template>
-                <template v-else>Awal Rundown</template>
-              </div>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            @click="goNext"
-            :disabled="!nextSlot"
-            class="flex items-center justify-end gap-2 p-2.5 rounded-xl border text-right transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-            :class="
-              isStageMode
-                ? 'bg-sky-950/60 border-sky-700/60 hover:bg-sky-900/70 text-sky-100'
-                : 'bg-[#1e3a5f] border-[#1e3a5f] hover:bg-[#162d4b] text-white'
-            "
-          >
-            <div class="min-w-0">
-              <div class="text-[10px] font-bold uppercase tracking-wider opacity-70">
-                Berikutnya
-              </div>
-              <div class="text-xs font-bold truncate">
-                <template v-if="nextSlot">
-                  #{{ nextSlot.order }}
-                  {{
-                    getSlotSong(nextSlot)
-                      ? `${getSlotSong(nextSlot).number} · ${getSlotSong(nextSlot).title}`
-                      : nextSlot.label || '(Kosong)'
-                  }}
-                </template>
-                <template v-else>Akhir Rundown</template>
-              </div>
-            </div>
-            <ChevronRight class="w-5 h-5 shrink-0" />
-          </button>
-        </div>
-      </template>
-    </template>
-
-    <!-- ==================== SUB-MODE 2: ATUR URUTAN RUNDOWN ==================== -->
-    <template v-else>
-      <div
-        class="rounded-2xl border p-4 space-y-4 transition-colors"
+        class="rounded-2xl border p-3.5 sm:p-4 space-y-3.5 transition-colors"
         :class="
           isStageMode
             ? 'bg-slate-900/95 border-slate-800'
             : 'bg-white border-slate-200/90 shadow-sm'
         "
       >
-        <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 class="text-sm sm:text-base font-extrabold">Atur Urutan Lagu Rundown</h2>
-            <p class="text-xs opacity-70 mt-0.5">
-              Isi angka urutan (1, 2, 3, dst.) dan ganti lagu langsung per baris. Kunci slot tetap agar tidak terganti saat update mingguan.
+            <h2 class="text-sm font-extrabold">Atur Urutan Lagu Rundown</h2>
+            <p class="text-[11px] opacity-65">
+              Isi angka urutan &amp; kunci slot <strong>Tetap</strong> agar hanya lagu yang berubah yang diganti.
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
@@ -845,24 +939,24 @@ function normalizeOrders() {
               id="btn-add-slot"
               type="button"
               @click="addSlot"
-              class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer"
+              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer"
             >
               <Plus class="w-3.5 h-3.5" />
-              Tambah Slot
+              Slot
             </button>
             <button
               v-if="sortedRundown.length < 6"
               id="btn-template-6"
               type="button"
               @click="createSixSlotTemplate"
-              class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer"
+              class="px-2.5 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer"
               :class="
                 isStageMode
-                  ? 'border-sky-700/70 bg-sky-950/50 text-sky-300 hover:bg-sky-900/60'
-                  : 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100'
+                  ? 'border-sky-700/70 bg-sky-950/50 text-sky-300'
+                  : 'border-sky-300 bg-sky-50 text-sky-800'
               "
             >
-              Lengkapi 6 Slot
+              6 Slot
             </button>
             <button
               v-if="sortedRundown.length > 1"
@@ -871,30 +965,28 @@ function normalizeOrders() {
               class="px-2.5 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer"
               :class="
                 isStageMode
-                  ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
-                  : 'border-slate-300 text-slate-600 hover:bg-slate-50'
+                  ? 'border-slate-700 text-slate-300'
+                  : 'border-slate-300 text-slate-600'
               "
-              title="Rapikan nomor urutan menjadi 1, 2, 3, ..."
             >
-              Rapikan 1..{{ sortedRundown.length }}
+              Rapikan
             </button>
           </div>
         </div>
 
-        <!-- Editable Rundown Rows -->
-        <div class="space-y-2.5">
+        <div class="space-y-2">
           <div
             v-if="sortedRundown.length === 0"
             class="py-8 text-center text-xs opacity-65 border border-dashed rounded-xl"
             :class="isStageMode ? 'border-slate-700' : 'border-slate-300'"
           >
-            Belum ada slot rundown. Tekan <strong>+ Tambah Slot</strong> atau <strong>Lengkapi 6 Slot</strong>.
+            Belum ada slot rundown. Tekan <strong>+ Slot</strong> atau <strong>6 Slot</strong>.
           </div>
 
           <div
             v-for="(slot, idx) in sortedRundown"
             :key="slot.id"
-            class="rounded-xl border p-3 space-y-2.5 transition-colors"
+            class="rounded-xl border p-2.5 space-y-2"
             :class="
               slot.pinned
                 ? isStageMode
@@ -905,44 +997,38 @@ function normalizeOrders() {
                   : 'bg-sky-50/35 border-sky-200/90'
             "
           >
-            <!-- Row Top: Order Number Input + Label + Pin/Move/Delete -->
-            <div class="flex flex-wrap items-center gap-2">
-              <div class="flex items-center gap-1.5">
-                <label class="text-[11px] font-bold uppercase opacity-65">No.</label>
-                <input
-                  :id="`input-order-${idx}`"
-                  type="number"
-                  min="1"
-                  max="99"
-                  :value="slot.order"
-                  @change="updateSlot(slot.id, { order: Math.max(1, Number($event.target.value) || 1) })"
-                  class="w-14 rounded-lg border px-2 py-1 font-chord text-sm font-extrabold text-center focus:outline-none focus:ring-2 focus:ring-sky-500/50"
-                  :class="
-                    isStageMode
-                      ? 'bg-slate-900 border-slate-700 text-amber-300'
-                      : 'bg-white border-slate-300 text-sky-800'
-                  "
-                />
-              </div>
-
+            <div class="flex flex-wrap items-center gap-1.5">
+              <input
+                :id="`input-order-${idx}`"
+                type="number"
+                min="1"
+                max="99"
+                :value="slot.order"
+                @change="updateSlot(slot.id, { order: Math.max(1, Number($event.target.value) || 1) })"
+                class="w-12 rounded-lg border px-1.5 py-1 font-chord text-xs font-extrabold text-center"
+                :class="
+                  isStageMode
+                    ? 'bg-slate-900 border-slate-700 text-amber-300'
+                    : 'bg-white border-slate-300 text-sky-800'
+                "
+              />
               <input
                 type="text"
                 :value="slot.label"
                 @input="updateSlot(slot.id, { label: $event.target.value })"
-                placeholder="Keterangan (mis. Pembukaan / Pujian)"
-                class="flex-1 min-w-[140px] rounded-lg border px-2.5 py-1 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-sky-500/40"
+                placeholder="Keterangan"
+                class="flex-1 min-w-[110px] rounded-lg border px-2 py-1 text-xs font-semibold"
                 :class="
                   isStageMode
-                    ? 'bg-slate-900 border-slate-700 text-slate-200 placeholder:text-slate-500'
-                    : 'bg-white border-slate-300 text-slate-800 placeholder:text-slate-400'
+                    ? 'bg-slate-900 border-slate-700 text-slate-200'
+                    : 'bg-white border-slate-300 text-slate-800'
                 "
               />
-
               <div class="flex items-center gap-1 ml-auto">
                 <button
                   type="button"
                   @click="updateSlot(slot.id, { pinned: !slot.pinned })"
-                  class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors"
+                  class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer"
                   :class="
                     slot.pinned
                       ? isStageMode
@@ -952,24 +1038,17 @@ function normalizeOrders() {
                         ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
                         : 'bg-sky-100 border-sky-300 text-sky-800'
                   "
-                  :title="slot.pinned ? 'Slot tetap (dikunci). Klik untuk buka agar mudah diganti.' : 'Slot fleksibel (bisa diganti tiap minggu). Klik untuk kunci.'"
                 >
                   <Lock v-if="slot.pinned" class="w-3 h-3" />
                   <Unlock v-else class="w-3 h-3" />
                   <span>{{ slot.pinned ? 'Tetap' : 'Ubah' }}</span>
                 </button>
-
                 <button
                   type="button"
                   @click="swapOrder(idx, -1)"
                   :disabled="idx === 0"
-                  class="p-1.5 rounded-lg border disabled:opacity-30 cursor-pointer"
-                  :class="
-                    isStageMode
-                      ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
-                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
-                  "
-                  title="Naikkan urutan"
+                  class="p-1 rounded-lg border disabled:opacity-30 cursor-pointer"
+                  :class="isStageMode ? 'border-slate-700' : 'border-slate-300 bg-white'"
                 >
                   <ArrowUp class="w-3.5 h-3.5" />
                 </button>
@@ -977,35 +1056,28 @@ function normalizeOrders() {
                   type="button"
                   @click="swapOrder(idx, 1)"
                   :disabled="idx === sortedRundown.length - 1"
-                  class="p-1.5 rounded-lg border disabled:opacity-30 cursor-pointer"
-                  :class="
-                    isStageMode
-                      ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
-                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
-                  "
-                  title="Turunkan urutan"
+                  class="p-1 rounded-lg border disabled:opacity-30 cursor-pointer"
+                  :class="isStageMode ? 'border-slate-700' : 'border-slate-300 bg-white'"
                 >
                   <ArrowDown class="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
                   @click="removeSlot(slot.id)"
-                  class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                  title="Hapus slot"
+                  class="p-1 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer"
                 >
                   <Trash2 class="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
-            <!-- Row Bottom: Quick Song Picker Dropdown + Jump Play -->
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-1.5">
               <select
                 :id="`select-slot-song-${idx}`"
                 :value="slot.songId"
                 :disabled="slot.pinned"
                 @change="updateSlot(slot.id, { songId: $event.target.value })"
-                class="flex-1 min-w-0 rounded-xl border px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-sky-500/40 disabled:opacity-65 disabled:cursor-not-allowed"
+                class="flex-1 min-w-0 rounded-xl border px-2.5 py-2 text-xs sm:text-sm font-semibold disabled:opacity-65 disabled:cursor-not-allowed"
                 :class="
                   isStageMode
                     ? 'bg-slate-900 border-slate-700 text-slate-100'
@@ -1021,34 +1093,18 @@ function normalizeOrders() {
               <button
                 type="button"
                 @click="jumpToSlot(idx)"
-                class="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold shrink-0 cursor-pointer transition-colors"
+                class="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold shrink-0 cursor-pointer"
                 :class="
                   isStageMode
-                    ? 'bg-amber-400/15 text-amber-300 border border-amber-400/35 hover:bg-amber-400/25'
-                    : 'bg-[#1e3a5f] text-white hover:bg-[#162d4b]'
+                    ? 'bg-amber-400/15 text-amber-300 border border-amber-400/35'
+                    : 'bg-[#1e3a5f] text-white'
                 "
-                title="Buka lagu ini di mode Main"
               >
                 <Play class="w-3.5 h-3.5" />
                 <span>Buka</span>
               </button>
             </div>
           </div>
-        </div>
-
-        <div
-          class="pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-xs"
-          :class="isStageMode ? 'border-slate-800' : 'border-slate-100'"
-        >
-          <span class="opacity-65">Lagu belum ada di pilihan dropdown?</span>
-          <button
-            type="button"
-            @click="emit('open-add-song')"
-            class="inline-flex items-center gap-1 font-bold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
-          >
-            <Plus class="w-3.5 h-3.5" />
-            Tambah Lagu Sion Baru
-          </button>
         </div>
       </div>
     </template>

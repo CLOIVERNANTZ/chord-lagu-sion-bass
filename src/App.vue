@@ -19,6 +19,8 @@ import {
   WrapText,
   CheckCircle2,
   RefreshCw,
+  Maximize2,
+  Minimize2,
 } from 'lucide-vue-next'
 import { SEED_SONGS } from './data/seedSongs'
 import { KEYS, transposeKey, getSemitoneDiff } from './utils/chordConverter'
@@ -112,8 +114,9 @@ function loadInitialPrefs() {
     fontSize: 15,
     notationMode: 'angka',
     smartWrap: true,
+    isFullVertical: false,
     activeSongId: 'ls-520',
-    activePage: 'rundown', // Rundown-first default when opening app on stage!
+    activePage: 'rundown',
   }
   if (!raw) return defaults
   try {
@@ -131,6 +134,7 @@ const isStageMode = ref(initialPrefs.isStageMode)
 const fontSize = ref(initialPrefs.fontSize)
 const notationMode = ref(initialPrefs.notationMode)
 const smartWrap = ref(initialPrefs.smartWrap)
+const isFullVertical = ref(Boolean(initialPrefs.isFullVertical))
 const activePage = ref(initialPrefs.activePage === 'songs' ? 'songs' : 'rundown')
 const activeSongId = ref(
   songs.value.some((s) => s.id === initialPrefs.activeSongId)
@@ -300,7 +304,7 @@ watch(isStageMode, (val) => {
   persistPrefs()
 })
 
-watch([fontSize, notationMode, smartWrap, activeSongId, activePage], () => {
+watch([fontSize, notationMode, smartWrap, isFullVertical, activeSongId, activePage], () => {
   persistPrefs()
 })
 
@@ -328,6 +332,7 @@ function persistPrefs() {
       fontSize: fontSize.value,
       notationMode: notationMode.value,
       smartWrap: smartWrap.value,
+      isFullVertical: isFullVertical.value,
       activeSongId: activeSongId.value,
       activePage: activePage.value,
     })
@@ -424,6 +429,7 @@ function addActiveSongToRundown() {
 function editSongFromRundown(songId) {
   activeSongId.value = songId
   activePage.value = 'songs'
+  isFullVertical.value = false
   isEditing.value = true
 }
 
@@ -481,21 +487,48 @@ async function handleDeleteSong(songId) {
   showToast(target ? `Lagu No. ${target.number} dihapus` : 'Lagu dihapus')
 }
 
-async function handleCreateSong(newSong) {
+async function handleCreateSong(payload) {
+  const newSong = payload?.song || payload
+  const shouldAddToRundown = Boolean(payload?.addToRundown)
+
   songs.value.push(newSong)
   activeSongId.value = newSong.id
   showAddModal.value = false
   isEditing.value = false
 
+  if (shouldAddToRundown) {
+    const maxOrder = rundown.value.reduce((acc, item) => {
+      const n = Number(item.order)
+      return !Number.isNaN(n) && n > acc ? n : acc
+    }, 0)
+    rundown.value.push({
+      id: `rd-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      order: maxOrder + 1,
+      label: `Lagu ${maxOrder + 1}`,
+      songId: newSong.id,
+      pinned: false,
+    })
+  }
+
   if (cloudConnected.value) {
     try {
       await upsertSongCloud(sbConfig.value, newSong)
-      showToast(`No. ${newSong.number} ditambahkan & tersimpan di Cloud`)
+      if (shouldAddToRundown) {
+        await publishActiveRundown(sbConfig.value, rundown.value, songs.value)
+        lastSyncText.value = `Terbit ${formatTimeNow()}`
+        showToast(`No. ${newSong.number} tersimpan & masuk Rundown Cloud`)
+      } else {
+        showToast(`No. ${newSong.number} ditambahkan & tersimpan di Cloud`)
+      }
     } catch {
       showToast(`No. ${newSong.number} tersimpan lokal (Cloud offline)`)
     }
   } else {
-    showToast(`Lagu No. ${newSong.number} — ${newSong.title} ditambahkan`)
+    showToast(
+      shouldAddToRundown
+        ? `No. ${newSong.number} ditambahkan & masuk Rundown`
+        : `Lagu No. ${newSong.number} — ${newSong.title} ditambahkan`
+    )
   }
 }
 
@@ -534,10 +567,97 @@ function handleResetSeed() {
 <template>
   <div
     class="min-h-dvh flex flex-col transition-colors duration-200"
-    :class="isStageMode ? 'bg-[#070d19] text-slate-100' : 'bg-slate-100 text-slate-900'"
+    :class="
+      isStageMode
+        ? 'bg-[#070d19] text-slate-100'
+        : isFullVertical && !isEditing
+          ? 'bg-white text-slate-900'
+          : 'bg-slate-100 text-slate-900'
+    "
   >
-    <!-- TOP APP BAR -->
+    <!-- ULTRA-SLIM TOP BAR (MODE FULL VERTIKAL) -->
     <header
+      v-if="isFullVertical && !isEditing"
+      class="sticky top-0 z-30 border-b backdrop-blur-md transition-colors"
+      :class="
+        isStageMode
+          ? 'bg-[#090f1d]/95 border-slate-800/90 text-slate-100'
+          : 'bg-white/95 border-slate-200/90 text-slate-900'
+      "
+    >
+      <div class="max-w-2xl mx-auto px-3 h-11 flex items-center justify-between gap-2">
+        <button
+          id="btn-exit-full-vertical"
+          type="button"
+          @click="isFullVertical = false"
+          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer"
+          :class="
+            isStageMode
+              ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+              : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'
+          "
+        >
+          <Minimize2 class="w-3.5 h-3.5" />
+          <span>Keluar Full</span>
+        </button>
+
+        <div class="flex items-center gap-1.5">
+          <div
+            class="inline-flex items-center rounded-lg border p-0.5 text-xs font-bold"
+            :class="isStageMode ? 'bg-slate-900 border-slate-700' : 'bg-slate-100 border-slate-200'"
+          >
+            <button
+              type="button"
+              @click="adjustFontSize(-1)"
+              :disabled="fontSize <= 11"
+              class="px-2 py-0.5 rounded-md disabled:opacity-35 cursor-pointer"
+            >
+              A-
+            </button>
+            <button
+              type="button"
+              @click="adjustFontSize(1)"
+              :disabled="fontSize >= 24"
+              class="px-2 py-0.5 rounded-md disabled:opacity-35 cursor-pointer"
+            >
+              A+
+            </button>
+          </div>
+          <button
+            type="button"
+            @click="isStageMode = !isStageMode"
+            class="p-1.5 rounded-lg border cursor-pointer"
+            :class="
+              isStageMode
+                ? 'bg-amber-400/15 border-amber-400/40 text-amber-300'
+                : 'bg-slate-100 border-slate-200 text-slate-700'
+            "
+            title="Toggle Stage Mode"
+          >
+            <Sun v-if="isStageMode" class="w-3.5 h-3.5" />
+            <Moon v-else class="w-3.5 h-3.5" />
+          </button>
+          <button
+            v-if="activePage === 'songs' && activeSong"
+            type="button"
+            @click="isFullVertical = false; isEditing = true"
+            class="p-1.5 rounded-lg border cursor-pointer"
+            :class="
+              isStageMode
+                ? 'bg-slate-900 border-slate-700 text-sky-300'
+                : 'bg-sky-50 border-sky-200 text-sky-800'
+            "
+            title="Edit Lagu"
+          >
+            <Pencil class="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- NORMAL TOP APP BAR -->
+    <header
+      v-else
       class="sticky top-0 z-30 border-b backdrop-blur-md transition-colors"
       :class="
         isStageMode
@@ -722,7 +842,14 @@ function handleResetSeed() {
     </header>
 
     <!-- ==================== PAGE: RUNDOWN ==================== -->
-    <div v-if="activePage === 'rundown'" class="flex-1 w-full max-w-4xl mx-auto p-3 sm:p-5 lg:p-6">
+    <div
+      v-if="activePage === 'rundown'"
+      :class="
+        isFullVertical && !isEditing
+          ? 'flex-1 w-full'
+          : 'flex-1 w-full max-w-2xl mx-auto p-3 sm:p-5'
+      "
+    >
       <RundownPage
         :songs="songs"
         :rundown="rundown"
@@ -734,15 +861,80 @@ function handleResetSeed() {
         :cloud-connected="cloudConnected"
         :cloud-busy="cloudBusy"
         :last-sync-text="lastSyncText"
+        :full-vertical="isFullVertical && !isEditing"
         @update:rundown="rundown = $event"
         @update:notation-mode="notationMode = $event"
         @update:smart-wrap="smartWrap = $event"
+        @update:full-vertical="isFullVertical = $event"
         @set-transpose="handleSetTranspose"
         @edit-song="editSongFromRundown"
         @open-add-song="showAddModal = true"
         @cloud-pull="pullRundownFromCloud({ force: true, silent: false })"
         @cloud-publish="publishRundownToCloud"
         @open-cloud="showCloudModal = true"
+      />
+    </div>
+
+    <!-- ==================== PAGE: DAFTAR LAGU (FULL VERTIKAL VIEW) ==================== -->
+    <div
+      v-else-if="isFullVertical && !isEditing && activeSong"
+      class="flex-1 w-full max-w-2xl mx-auto px-3.5 sm:px-6 pt-3 pb-10 space-y-3"
+    >
+      <div
+        class="pb-2.5 border-b flex items-end justify-between gap-2"
+        :class="isStageMode ? 'border-slate-800/90' : 'border-slate-200/90'"
+      >
+        <div class="min-w-0">
+          <div class="text-[11px] font-bold uppercase tracking-wider opacity-70">
+            Lagu Sion No. {{ activeSong.number }} · {{ activeSong.timeSignature || '4/4' }}
+          </div>
+          <h2 class="text-lg sm:text-xl font-extrabold leading-tight truncate mt-0.5">
+            {{ activeSong.title }}
+          </h2>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <select
+            v-model="activeKey"
+            class="rounded-lg border px-1.5 py-1 font-chord text-xs font-extrabold cursor-pointer focus:outline-none"
+            :class="
+              isStageMode
+                ? 'bg-slate-900 border-slate-700 text-amber-300'
+                : 'bg-white border-slate-300 text-sky-700'
+            "
+          >
+            <option
+              v-for="k in KEYS"
+              :key="k"
+              :value="k"
+              :class="isStageMode ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'"
+            >
+              Do={{ k }}
+            </option>
+          </select>
+          <button
+            type="button"
+            @click="notationMode = notationMode === 'angka' ? 'huruf' : 'angka'"
+            class="px-2 py-1 rounded-lg border font-chord text-xs font-extrabold cursor-pointer"
+            :class="
+              isStageMode
+                ? 'bg-slate-900 border-slate-700 text-sky-300'
+                : 'bg-slate-100 border-slate-300 text-slate-800'
+            "
+          >
+            {{ notationMode === 'angka' ? '123' : 'ABC' }}
+          </button>
+        </div>
+      </div>
+
+      <ChordSheetViewer
+        :song="activeSong"
+        :active-key="activeKey"
+        :notation-mode="notationMode"
+        :font-size="fontSize"
+        :smart-wrap="smartWrap"
+        :is-stage-mode="isStageMode"
+        :full-vertical="true"
+        :show-legend="false"
       />
     </div>
 
@@ -1068,6 +1260,21 @@ function handleResetSeed() {
                 </div>
 
                 <div class="flex items-center gap-1.5 shrink-0">
+                  <button
+                    id="btn-song-full-vertical"
+                    type="button"
+                    @click="isFullVertical = true"
+                    class="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer"
+                    :class="
+                      isStageMode
+                        ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    "
+                    title="Tampilan Full Vertikal"
+                  >
+                    <Maximize2 class="w-3.5 h-3.5" />
+                    <span class="hidden sm:inline">Full</span>
+                  </button>
                   <button
                     id="btn-add-to-rundown"
                     type="button"
