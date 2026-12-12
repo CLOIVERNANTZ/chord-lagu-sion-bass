@@ -1,5 +1,25 @@
 export const SEED_SONGS = [
   {
+    id: 'ls-517',
+    number: '517',
+    title: 'Dengar Ya Tuhan',
+    key: 'D',
+    timeSignature: '4/4',
+    content: [
+      '1      7. 1.    4. 3. 2. 5. 1',
+      'Dengar ya Tuhan kami berdo. a',
+      '6.     7.   3.     2.     5',
+      'Penuhi kami dengan rahmat-Mu',
+      '5.         5.   5.     5',
+      "T'rangilah kami dengan kasih-Mu",
+      '1.    2. 3. 4.  5. 5.   1',
+      'Sabat i. ni ka. mi berbahagia',
+      '4. 5. 1',
+      'a     min',
+    ].join('\n'),
+    updatedAt: '2026-12-12T05:27:00.000Z',
+  },
+  {
     id: 'ls-520',
     number: '520',
     title: 'Sekarang Ya Tuhan',

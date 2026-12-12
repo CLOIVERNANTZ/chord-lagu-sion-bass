@@ -43,6 +43,8 @@ import CloudSyncModal from './components/CloudSyncModal.vue'
 const STORAGE_KEY_SONGS = 'chord-lagu-sion-bass:songs:v1'
 const STORAGE_KEY_RUNDOWN = 'chord-lagu-sion-bass:rundown:v1'
 const STORAGE_KEY_PREFS = 'chord-lagu-sion-bass:prefs:v1'
+const STORAGE_KEY_SEED_VER = 'chord-lagu-sion-bass:seed-ver'
+const CURRENT_SEED_VER = 2
 
 const SEED_RUNDOWN = [
   { id: 'rd-1', order: 1, label: 'Lagu Doa / Pembukaan', songId: 'ls-520', pinned: true },
@@ -67,14 +69,26 @@ function safeSetStorage(key, value) {
 
 function loadInitialSongs() {
   const raw = safeGetStorage(STORAGE_KEY_SONGS)
+  const savedSeedVer = Number(safeGetStorage(STORAGE_KEY_SEED_VER) || 0)
   if (raw) {
     try {
       const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        if (savedSeedVer < CURRENT_SEED_VER) {
+          const existingIds = new Set(parsed.map((s) => s.id))
+          const missingSeeds = SEED_SONGS.filter((s) => !existingIds.has(s.id)).map((s) => ({ ...s }))
+          const merged = [...parsed, ...missingSeeds]
+          safeSetStorage(STORAGE_KEY_SONGS, JSON.stringify(merged))
+          safeSetStorage(STORAGE_KEY_SEED_VER, String(CURRENT_SEED_VER))
+          return merged
+        }
+        return parsed
+      }
     } catch {
       // Fallback
     }
   }
+  safeSetStorage(STORAGE_KEY_SEED_VER, String(CURRENT_SEED_VER))
   return SEED_SONGS.map((s) => ({ ...s }))
 }
 

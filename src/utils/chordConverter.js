@@ -114,9 +114,9 @@ const KEY_SCALES = {
   },
 }
 
-// Matches a number chord token such as 1, 4, #4, 4#, b7, 6m, 2m7, 5/7, 1/3, #4dim, (5/7)
+// Matches a number chord token such as 1, 4, #4, 4#, b7, 6m, 2m7, 5/7, 1/3, #4dim, (5/7), and octave-dot notation like 7., 6., 1.
 const CHORD_TOKEN_REGEX =
-  /^(\(?)((?:[#b]?[1-7])|(?:[1-7]#))(maj7|maj9|maj|min7|min|m7b5|m7|m9|m6|m|dim7|dim|aug|sus4|sus2|sus|add9|add2|7|9|11|13|6|°|\+)?(?:\/((?:[#b]?[1-7])|(?:[1-7]#)))?(\)?)$/
+  /^(\(?)((?:[#b]?[1-7])|(?:[1-7]#))([.']?)(maj7|maj9|maj|min7|min|m7b5|m7|m9|m6|m|dim7|dim|aug|sus4|sus2|sus|add9|add2|7|9|11|13|6|°|\+)?(?:\/((?:[#b]?[1-7])|(?:[1-7]#))([.']?))?(\)?)$/
 
 const AUX_CHORD_SYMBOLS = /^(\|\|?|-|\.|,|\/|N\.C\.|x\d+|\(\d+x\))$/i
 
@@ -160,7 +160,7 @@ export function convertNumberChordToken(token, key) {
   const match = token.match(CHORD_TOKEN_REGEX)
   if (!match) return token
 
-  const [, openParen, rawRoot, quality = '', rawBass, closeParen] = match
+  const [, openParen, rawRoot, _rootOctave, quality = '', rawBass, _bassOctave, closeParen] = match
   const rootNorm = normalizeDegree(rawRoot)
   const rootNote = scale[rootNorm] || rawRoot
 

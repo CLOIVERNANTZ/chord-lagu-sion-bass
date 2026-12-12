@@ -55,9 +55,17 @@ create policy "chord_rundown_public_write"
   using (true)
   with check (true);
 
--- Data awal (Seed Data: Lagu Sion No. 520 & No. 206 + Rundown default)
+-- Data awal (Seed Data: Lagu Sion No. 517, No. 520 & No. 206 + Rundown default)
 insert into public."chord-lagu" (id, number, title, key, time_signature, content)
 values
+  (
+    'ls-517',
+    '517',
+    'Dengar Ya Tuhan',
+    'D',
+    '4/4',
+    E'1      7. 1.    4. 3. 2. 5. 1\nDengar ya Tuhan kami berdo. a\n6.     7.   3.     2.     5\nPenuhi kami dengan rahmat-Mu\n5.         5.   5.     5\nT''rangilah kami dengan kasih-Mu\n1.    2. 3. 4.  5. 5.   1\nSabat i. ni ka. mi berbahagia\n4. 5. 1\na     min'
+  ),
   (
     'ls-520',
     '520',
