@@ -11,9 +11,15 @@ create table if not exists public."chord-lagu" (
   title text not null,
   key text not null default 'C',
   time_signature text not null default '4/4',
+  bpm integer,
+  notes text default '',
   content text not null,
   updated_at timestamptz not null default now()
 );
+
+-- Tambahan aman jika tabel "chord-lagu" sudah pernah dibuat sebelumnya:
+alter table public."chord-lagu" add column if not exists bpm integer;
+alter table public."chord-lagu" add column if not exists notes text default '';
 
 create index if not exists idx_chord_lagu_number on public."chord-lagu" (number);
 create index if not exists idx_chord_lagu_title on public."chord-lagu" (title);

@@ -9,20 +9,21 @@ import {
   Trash2,
   RotateCcw,
   Pencil,
-  WrapText,
   ArrowUp,
   ArrowDown,
   Lock,
   Unlock,
-  Music2,
   Cloud,
   RefreshCw,
   UploadCloud,
   Maximize2,
-  Minimize2,
+  Sliders,
+  Activity,
 } from 'lucide-vue-next'
 import { KEYS, transposeKey, getSemitoneDiff } from '../utils/chordConverter'
 import ChordSheetViewer from './ChordSheetViewer.vue'
+import BassFretboard from './BassFretboard.vue'
+import VisualPulseBar from './VisualPulseBar.vue'
 
 const props = defineProps({
   songs: { type: Array, required: true },
@@ -36,6 +37,8 @@ const props = defineProps({
   cloudBusy: { type: Boolean, default: false },
   lastSyncText: { type: String, default: '' },
   fullVertical: { type: Boolean, default: false },
+  showFretboard: { type: Boolean, default: false },
+  showPulse: { type: Boolean, default: false },
 })
 
 const emit = defineEmits([
@@ -43,7 +46,10 @@ const emit = defineEmits([
   'update:notationMode',
   'update:smartWrap',
   'update:fullVertical',
+  'update:showFretboard',
+  'update:showPulse',
   'set-transpose',
+  'save-song-bpm',
   'edit-song',
   'open-add-song',
   'cloud-pull',
@@ -55,7 +61,6 @@ const subMode = ref('play') // 'play' | 'manage'
 const currentIndex = ref(0)
 const showQuickJumpSheet = ref(false)
 
-// Touch swipe support for effortless Prev/Next on phone in Full Vertical mode
 let touchStartX = 0
 let touchStartY = 0
 
@@ -69,7 +74,6 @@ function onTouchEnd(e) {
   if (!e.changedTouches || e.changedTouches.length !== 1) return
   const dx = e.changedTouches[0].clientX - touchStartX
   const dy = e.changedTouches[0].clientY - touchStartY
-  // Only trigger horizontal swipe if clearly horizontal and > 70px
   if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.6) {
     if (dx < 0) goNext()
     else goPrev()
@@ -174,6 +178,8 @@ function goNext() {
   }
 }
 
+defineExpose({ goPrev, goNext })
+
 function jumpToSlot(idx) {
   currentIndex.value = idx
   subMode.value = 'play'
@@ -182,10 +188,10 @@ function jumpToSlot(idx) {
 }
 
 function updateSlot(slotId, patch) {
-  const next = props.rundown.map((item) =>
-    item.id === slotId ? { ...item, ...patch } : item
+  emit(
+    'update:rundown',
+    props.rundown.map((item) => (item.id === slotId ? { ...item, ...patch } : item))
   )
-  emit('update:rundown', next)
 }
 
 function addSlot() {
@@ -248,12 +254,14 @@ function swapOrder(sortedIdx, delta) {
   const orderA = Number(a.order)
   const orderB = Number(b.order)
   const newOrderForA = orderA === orderB ? orderB + delta : orderB
-  const next = props.rundown.map((item) => {
-    if (item.id === a.id) return { ...item, order: newOrderForA }
-    if (item.id === b.id) return { ...item, order: orderA }
-    return item
-  })
-  emit('update:rundown', next)
+  emit(
+    'update:rundown',
+    props.rundown.map((item) => {
+      if (item.id === a.id) return { ...item, order: newOrderForA }
+      if (item.id === b.id) return { ...item, order: orderA }
+      return item
+    })
+  )
 }
 
 function normalizeOrders() {
@@ -300,13 +308,14 @@ function normalizeOrders() {
             </span>
             <span v-if="currentSlot.label">· {{ currentSlot.label }}</span>
             <span v-if="currentSong">· LS {{ currentSong.number }}</span>
+            <span v-if="currentSong?.bpm" class="font-chord">· {{ currentSong.bpm }} BPM</span>
           </div>
           <h2 class="text-lg sm:text-xl font-extrabold leading-tight truncate mt-0.5">
             {{ currentSong ? currentSong.title : '(Slot Kosong)' }}
           </h2>
         </div>
 
-        <!-- Inline compact Do= & Angka/Huruf -->
+        <!-- Inline compact Do= & 123/ABC -->
         <div v-if="currentSong" class="flex items-center gap-1.5 shrink-0">
           <select
             v-model="activeKey"
@@ -343,6 +352,23 @@ function normalizeOrders() {
         </div>
       </div>
 
+      <!-- Optional Visual Pulse / Tap Tempo & Bass Fretboard inside Full Vertical -->
+      <VisualPulseBar
+        v-if="currentSong && showPulse"
+        :bpm="currentSong.bpm"
+        :time-signature="currentSong.timeSignature || '4/4'"
+        :is-stage-mode="isStageMode"
+        :can-save-bpm="true"
+        @save-bpm="emit('save-song-bpm', { songId: currentSong.id, bpm: $event })"
+      />
+
+      <BassFretboard
+        v-if="currentSong && showFretboard"
+        :active-key="activeKey"
+        :notation-mode="notationMode"
+        :is-stage-mode="isStageMode"
+      />
+
       <!-- Borderless Pure Vertical Chord Sheet -->
       <ChordSheetViewer
         v-if="currentSong"
@@ -356,7 +382,7 @@ function normalizeOrders() {
         :show-legend="false"
       />
 
-      <!-- Empty slot quick assign inside Full Vertical -->
+      <!-- Empty slot quick assign -->
       <div v-else class="py-10 text-center space-y-3">
         <p class="text-sm opacity-70">Pilih lagu untuk slot #{{ currentSlot.order }}:</p>
         <select
@@ -436,7 +462,7 @@ function normalizeOrders() {
       </div>
     </div>
 
-    <!-- Quick Jump Bottom Sheet in Full Vertical -->
+    <!-- Quick Jump Bottom Sheet -->
     <div
       v-if="showQuickJumpSheet"
       class="fixed inset-0 z-40 flex items-end justify-center bg-slate-950/60"
@@ -494,7 +520,7 @@ function normalizeOrders() {
 
   <!-- ==================== MODE NORMAL (RINGKAS & VERTIKAL) ==================== -->
   <div v-else class="space-y-3 pb-24 sm:pb-8">
-    <!-- Slim Action Strip: Main / Atur Urutan + Full Vertikal + Tambah Lagu -->
+    <!-- Slim Action Strip -->
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div
         class="inline-flex p-0.5 rounded-xl border text-xs font-bold"
@@ -593,7 +619,7 @@ function normalizeOrders() {
       </div>
 
       <template v-else-if="currentSlot">
-        <!-- Single Unified Compact Song + Prev/Next Card -->
+        <!-- Unified Compact Song + Prev/Next + Bass Tool Toggles -->
         <div
           class="rounded-2xl border p-3.5 sm:p-4 space-y-3 transition-colors"
           :class="
@@ -602,7 +628,6 @@ function normalizeOrders() {
               : 'bg-white border-slate-200/90 shadow-sm'
           "
         >
-          <!-- Row 1: Prev | Slot # & Title | Next -->
           <div class="flex items-center justify-between gap-2">
             <button
               id="btn-rundown-prev"
@@ -649,7 +674,7 @@ function normalizeOrders() {
             </button>
           </div>
 
-          <!-- Row 2: Compact Transpose + Angka/Huruf + Edit -->
+          <!-- Row 2: Transpose + Angka/Huruf + Fretboard/Pulse/Edit -->
           <div
             v-if="currentSong"
             class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t"
@@ -709,7 +734,7 @@ function normalizeOrders() {
               </button>
             </div>
 
-            <div class="flex items-center gap-1.5">
+            <div class="flex items-center gap-1.5 flex-wrap">
               <div
                 class="inline-flex p-0.5 rounded-xl border text-[11px] font-bold"
                 :class="
@@ -721,7 +746,7 @@ function normalizeOrders() {
                 <button
                   type="button"
                   @click="emit('update:notationMode', 'angka')"
-                  class="px-2.5 py-1 rounded-lg cursor-pointer"
+                  class="px-2 py-1 rounded-lg cursor-pointer"
                   :class="
                     notationMode === 'angka'
                       ? isStageMode
@@ -735,7 +760,7 @@ function normalizeOrders() {
                 <button
                   type="button"
                   @click="emit('update:notationMode', 'huruf')"
-                  class="px-2.5 py-1 rounded-lg cursor-pointer"
+                  class="px-2 py-1 rounded-lg cursor-pointer"
                   :class="
                     notationMode === 'huruf'
                       ? isStageMode
@@ -748,10 +773,51 @@ function normalizeOrders() {
                 </button>
               </div>
 
+              <!-- Bass Tools: Fretboard & Silent Pulse -->
+              <button
+                id="btn-toggle-fretboard"
+                type="button"
+                @click="emit('update:showFretboard', !showFretboard)"
+                class="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer"
+                :class="
+                  showFretboard
+                    ? isStageMode
+                      ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                      : 'bg-[#1e3a5f] border-[#1e3a5f] text-white'
+                    : isStageMode
+                      ? 'bg-slate-950 border-slate-700 text-slate-300'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                "
+                title="Peta Fretboard Bass 4/5 Senar"
+              >
+                <Sliders class="w-3 h-3" />
+                <span>Fret</span>
+              </button>
+
+              <button
+                id="btn-toggle-pulse"
+                type="button"
+                @click="emit('update:showPulse', !showPulse)"
+                class="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer"
+                :class="
+                  showPulse
+                    ? isStageMode
+                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                      : 'bg-sky-600 border-sky-600 text-white'
+                    : isStageMode
+                      ? 'bg-slate-950 border-slate-700 text-slate-300'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                "
+                title="Visual Tempo & Tap BPM (Tanpa Suara)"
+              >
+                <Activity class="w-3 h-3" />
+                <span>{{ currentSong.bpm || 'BPM' }}</span>
+              </button>
+
               <button
                 type="button"
                 @click="emit('edit-song', currentSong.id)"
-                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border cursor-pointer"
+                class="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer"
                 :class="
                   isStageMode
                     ? 'bg-slate-800 border-slate-700 text-sky-300'
@@ -785,6 +851,24 @@ function normalizeOrders() {
           </div>
         </div>
 
+        <!-- Optional Silent Pulse Bar -->
+        <VisualPulseBar
+          v-if="currentSong && showPulse"
+          :bpm="currentSong.bpm"
+          :time-signature="currentSong.timeSignature || '4/4'"
+          :is-stage-mode="isStageMode"
+          :can-save-bpm="true"
+          @save-bpm="emit('save-song-bpm', { songId: currentSong.id, bpm: $event })"
+        />
+
+        <!-- Optional Interactive 4/5-String Bass Fretboard -->
+        <BassFretboard
+          v-if="currentSong && showFretboard"
+          :active-key="activeKey"
+          :notation-mode="notationMode"
+          :is-stage-mode="isStageMode"
+        />
+
         <!-- Chord Sheet Viewer -->
         <ChordSheetViewer
           v-if="currentSong"
@@ -796,9 +880,9 @@ function normalizeOrders() {
           :is-stage-mode="isStageMode"
         />
 
-        <!-- Compact Quick-Jump & Bottom Prev/Next Strip -->
+        <!-- Bottom Prev/Next Card -->
         <div
-          class="rounded-2xl border p-2.5 space-y-2"
+          class="rounded-2xl border p-2.5"
           :class="
             isStageMode
               ? 'bg-slate-900/95 border-slate-800'
@@ -852,7 +936,6 @@ function normalizeOrders() {
 
     <!-- ==================== SUB-MODE 2: ATUR URUTAN + SINKRON SUPABASE ==================== -->
     <template v-else>
-      <!-- Compact Cloud Sync Bar (lives cleanly inside Atur Urutan!) -->
       <div
         class="rounded-2xl border p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
         :class="
@@ -918,7 +1001,6 @@ function normalizeOrders() {
         </div>
       </div>
 
-      <!-- Editable Rundown Rows -->
       <div
         class="rounded-2xl border p-3.5 sm:p-4 space-y-3.5 transition-colors"
         :class="

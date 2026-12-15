@@ -5,6 +5,8 @@ export const SEED_SONGS = [
     title: 'Dengar Ya Tuhan',
     key: 'D',
     timeSignature: '4/4',
+    bpm: 72,
+    notes: 'Tempo khidmat · Tahan panjang di 7. & 6. · Ending ritardando 4. - 5. - 1',
     content: [
       '1      7. 1.    4. 3. 2. 5. 1',
       'Dengar ya Tuhan kami berdo. a',
@@ -25,6 +27,8 @@ export const SEED_SONGS = [
     title: 'Sekarang Ya Tuhan',
     key: 'Db',
     timeSignature: '4/4',
+    bpm: 70,
+    notes: 'Do=Db (Fret 4 Senar A) · Main lembut/legato · Masuk bass setelah intro piano',
     content: [
       '1              2           5              1',
       'Tuhan doa kami, bebaskan pikiran kami',
@@ -43,6 +47,8 @@ export const SEED_SONGS = [
     title: 'Marilah Orang Berdosa',
     key: 'G',
     timeSignature: '4/4',
+    bpm: 96,
+    notes: 'Do=G (Fret 3 Senar E) · Groove mantap 1 - 5 · Naik dinamika di Reff',
     content: [
       '  1          4       1',
       'Marilah, orang berdosa,',

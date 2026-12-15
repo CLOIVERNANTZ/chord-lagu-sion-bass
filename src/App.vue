@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import {
   Search,
   Plus,
@@ -21,9 +21,15 @@ import {
   RefreshCw,
   Maximize2,
   Minimize2,
+  Sliders,
+  Activity,
+  Pause,
+  Play,
+  Eye,
 } from 'lucide-vue-next'
 import { SEED_SONGS } from './data/seedSongs'
 import { KEYS, transposeKey, getSemitoneDiff } from './utils/chordConverter'
+import { useWakeLock, useAutoScroll } from './utils/stageTools'
 import {
   loadSupabaseConfig,
   saveSupabaseConfig,
@@ -38,6 +44,8 @@ import {
 import ChordSheetViewer from './components/ChordSheetViewer.vue'
 import InteractiveChordEditor from './components/InteractiveChordEditor.vue'
 import RundownPage from './components/RundownPage.vue'
+import BassFretboard from './components/BassFretboard.vue'
+import VisualPulseBar from './components/VisualPulseBar.vue'
 import SongFormModal from './components/SongFormModal.vue'
 import BackupModal from './components/BackupModal.vue'
 import CloudSyncModal from './components/CloudSyncModal.vue'
@@ -46,7 +54,7 @@ const STORAGE_KEY_SONGS = 'chord-lagu-sion-bass:songs:v1'
 const STORAGE_KEY_RUNDOWN = 'chord-lagu-sion-bass:rundown:v1'
 const STORAGE_KEY_PREFS = 'chord-lagu-sion-bass:prefs:v1'
 const STORAGE_KEY_SEED_VER = 'chord-lagu-sion-bass:seed-ver'
-const CURRENT_SEED_VER = 2
+const CURRENT_SEED_VER = 3
 
 const SEED_RUNDOWN = [
   { id: 'rd-1', order: 1, label: 'Lagu Doa / Pembukaan', songId: 'ls-520', pinned: true },
@@ -77,9 +85,20 @@ function loadInitialSongs() {
       const parsed = JSON.parse(raw)
       if (Array.isArray(parsed) && parsed.length > 0) {
         if (savedSeedVer < CURRENT_SEED_VER) {
-          const existingIds = new Set(parsed.map((s) => s.id))
+          const seedMap = new Map(SEED_SONGS.map((s) => [s.id, s]))
+          // Backfill missing notes/bpm on seed songs without overwriting user edits
+          const enriched = parsed.map((song) => {
+            const seed = seedMap.get(song.id)
+            if (!seed) return song
+            return {
+              ...song,
+              bpm: song.bpm || seed.bpm || '',
+              notes: song.notes || seed.notes || '',
+            }
+          })
+          const existingIds = new Set(enriched.map((s) => s.id))
           const missingSeeds = SEED_SONGS.filter((s) => !existingIds.has(s.id)).map((s) => ({ ...s }))
-          const merged = [...parsed, ...missingSeeds]
+          const merged = [...enriched, ...missingSeeds]
           safeSetStorage(STORAGE_KEY_SONGS, JSON.stringify(merged))
           safeSetStorage(STORAGE_KEY_SEED_VER, String(CURRENT_SEED_VER))
           return merged
@@ -115,6 +134,8 @@ function loadInitialPrefs() {
     notationMode: 'angka',
     smartWrap: true,
     isFullVertical: false,
+    showFretboard: false,
+    showPulse: false,
     activeSongId: 'ls-520',
     activePage: 'rundown',
   }
@@ -135,12 +156,29 @@ const fontSize = ref(initialPrefs.fontSize)
 const notationMode = ref(initialPrefs.notationMode)
 const smartWrap = ref(initialPrefs.smartWrap)
 const isFullVertical = ref(Boolean(initialPrefs.isFullVertical))
+const showFretboard = ref(Boolean(initialPrefs.showFretboard))
+const showPulse = ref(Boolean(initialPrefs.showPulse))
 const activePage = ref(initialPrefs.activePage === 'songs' ? 'songs' : 'rundown')
 const activeSongId = ref(
   songs.value.some((s) => s.id === initialPrefs.activeSongId)
     ? initialPrefs.activeSongId
     : songs.value[0]?.id || ''
 )
+
+const rundownPageRef = ref(null)
+
+// Screen Wake Lock (automatically active in Stage Mode or Full Vertical mode!)
+const shouldKeepAwake = computed(() => isStageMode.value || isFullVertical.value)
+const { wakeLockActive } = useWakeLock(shouldKeepAwake)
+
+// Smooth hands-free Auto-Scroll
+const {
+  isScrolling: isAutoScrolling,
+  speedLabel: autoScrollSpeedLabel,
+  toggle: toggleAutoScroll,
+  stop: stopAutoScroll,
+  cycleSpeed: cycleAutoScrollSpeed,
+} = useAutoScroll()
 
 const sbConfig = ref(loadSupabaseConfig())
 const cloudConnected = computed(() => isSupabaseConfigured(sbConfig.value))
@@ -178,16 +216,18 @@ function mergeSongsIntoLocal(incomingSongs) {
   let updatedCount = 0
   for (const item of incomingSongs) {
     if (!item || !item.id) continue
-    map.set(item.id, item)
+    const prev = map.get(item.id)
+    map.set(item.id, {
+      ...item,
+      bpm: item.bpm || prev?.bpm || '',
+      notes: item.notes || prev?.notes || '',
+    })
     updatedCount++
   }
   songs.value = Array.from(map.values())
   return updatedCount
 }
 
-/**
- * Rundown-First Sync: fetches ONLY the active rundown + its ~6 songs snapshot (never full catalog).
- */
 async function pullRundownFromCloud({ force = false, silent = false } = {}) {
   if (!cloudConnected.value) return
   cloudBusy.value = true
@@ -247,9 +287,6 @@ async function publishAllLocalToCloud() {
   }
 }
 
-/**
- * Lazy-load search in full Supabase `songs` catalog ONLY on user request.
- */
 async function handleSearchCloud() {
   if (!cloudConnected.value) return
   cloudSearchBusy.value = true
@@ -291,12 +328,46 @@ function applyStageModeClass(dark) {
   }
 }
 
+// Keyboard & Bluetooth Page-Turner Pedal Shortcuts
+function handleGlobalKeydown(e) {
+  if (isEditing.value || showAddModal.value || showBackupModal.value || showCloudModal.value) return
+  const tag = e.target?.tagName?.toUpperCase()
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return
+
+  if (e.key === 'Escape' && isFullVertical.value) {
+    isFullVertical.value = false
+    stopAutoScroll()
+    return
+  }
+
+  if (activePage.value === 'rundown') {
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+      e.preventDefault()
+      stopAutoScroll()
+      rundownPageRef.value?.goNext?.()
+    } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      e.preventDefault()
+      stopAutoScroll()
+      rundownPageRef.value?.goPrev?.()
+    }
+  }
+
+  if (e.code === 'Space' && isFullVertical.value && tag !== 'BUTTON') {
+    e.preventDefault()
+    toggleAutoScroll()
+  }
+}
+
 onMounted(() => {
   applyStageModeClass(isStageMode.value)
-  // Rundown-First startup: check ONLY active_rundown metadata (~60 bytes), never full songs table!
+  window.addEventListener('keydown', handleGlobalKeydown)
   if (cloudConnected.value) {
     pullRundownFromCloud({ force: false, silent: true })
   }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleGlobalKeydown)
 })
 
 watch(isStageMode, (val) => {
@@ -304,7 +375,11 @@ watch(isStageMode, (val) => {
   persistPrefs()
 })
 
-watch([fontSize, notationMode, smartWrap, isFullVertical, activeSongId, activePage], () => {
+watch(isFullVertical, (val) => {
+  if (!val) stopAutoScroll()
+})
+
+watch([fontSize, notationMode, smartWrap, isFullVertical, showFretboard, showPulse, activeSongId, activePage], () => {
   persistPrefs()
 })
 
@@ -333,6 +408,8 @@ function persistPrefs() {
       notationMode: notationMode.value,
       smartWrap: smartWrap.value,
       isFullVertical: isFullVertical.value,
+      showFretboard: showFretboard.value,
+      showPulse: showPulse.value,
       activeSongId: activeSongId.value,
       activePage: activePage.value,
     })
@@ -401,6 +478,25 @@ function handleSetTranspose({ songId, key }) {
   }
 }
 
+async function handleSaveSongBpm({ songId, bpm }) {
+  const idx = songs.value.findIndex((s) => s.id === songId)
+  if (idx === -1) return
+  const updated = {
+    ...songs.value[idx],
+    bpm,
+    updatedAt: new Date().toISOString(),
+  }
+  songs.value[idx] = updated
+  showToast(`BPM disimpan (${bpm} BPM)`)
+  if (cloudConnected.value) {
+    try {
+      await upsertSongCloud(sbConfig.value, updated)
+    } catch {
+      // keep local silently
+    }
+  }
+}
+
 function selectSong(songId) {
   activeSongId.value = songId
   activePage.value = 'songs'
@@ -430,6 +526,7 @@ function editSongFromRundown(songId) {
   activeSongId.value = songId
   activePage.value = 'songs'
   isFullVertical.value = false
+  stopAutoScroll()
   isEditing.value = true
 }
 
@@ -585,32 +682,125 @@ function handleResetSeed() {
           : 'bg-white/95 border-slate-200/90 text-slate-900'
       "
     >
-      <div class="max-w-2xl mx-auto px-3 h-11 flex items-center justify-between gap-2">
-        <button
-          id="btn-exit-full-vertical"
-          type="button"
-          @click="isFullVertical = false"
-          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer"
-          :class="
-            isStageMode
-              ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
-              : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'
-          "
-        >
-          <Minimize2 class="w-3.5 h-3.5" />
-          <span>Keluar Full</span>
-        </button>
-
+      <div class="max-w-2xl mx-auto px-2.5 h-11 flex items-center justify-between gap-1.5">
         <div class="flex items-center gap-1.5">
+          <button
+            id="btn-exit-full-vertical"
+            type="button"
+            @click="isFullVertical = false"
+            class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold border cursor-pointer"
+            :class="
+              isStageMode
+                ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'
+            "
+          >
+            <Minimize2 class="w-3.5 h-3.5" />
+            <span class="hidden xs:inline">Keluar</span>
+          </button>
+
+          <!-- Wake Lock active indicator -->
+          <span
+            v-if="wakeLockActive"
+            class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold"
+            :class="
+              isStageMode
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : 'bg-emerald-50 text-emerald-700'
+            "
+            title="Layar tetap menyala (Wake Lock aktif)"
+          >
+            <Eye class="w-3 h-3" />
+            <span class="hidden sm:inline">Nyala</span>
+          </span>
+        </div>
+
+        <div class="flex items-center gap-1">
+          <!-- Auto-Scroll Play/Pause + Speed -->
           <div
-            class="inline-flex items-center rounded-lg border p-0.5 text-xs font-bold"
+            class="inline-flex items-center rounded-lg border p-0.5 text-[11px] font-bold"
+            :class="
+              isAutoScrolling
+                ? isStageMode
+                  ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                  : 'bg-sky-600 border-sky-600 text-white'
+                : isStageMode
+                  ? 'bg-slate-900 border-slate-700 text-slate-200'
+                  : 'bg-slate-100 border-slate-200 text-slate-700'
+            "
+          >
+            <button
+              id="btn-fv-autoscroll"
+              type="button"
+              @click="toggleAutoScroll"
+              class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md cursor-pointer"
+              title="Auto-Scroll pelan (Spasi)"
+            >
+              <Pause v-if="isAutoScrolling" class="w-3 h-3" />
+              <Play v-else class="w-3 h-3" />
+              <span class="hidden sm:inline">Scroll</span>
+            </button>
+            <button
+              type="button"
+              @click="cycleAutoScrollSpeed"
+              class="px-1.5 py-0.5 rounded-md text-[10px] opacity-85 hover:opacity-100 cursor-pointer border-l"
+              :class="isAutoScrolling ? 'border-white/25' : 'border-slate-500/25'"
+              title="Ubah kecepatan Auto-Scroll"
+            >
+              {{ autoScrollSpeedLabel() }}
+            </button>
+          </div>
+
+          <!-- Fretboard Toggle -->
+          <button
+            id="btn-fv-fretboard"
+            type="button"
+            @click="showFretboard = !showFretboard"
+            class="p-1.5 rounded-lg border cursor-pointer"
+            :class="
+              showFretboard
+                ? isStageMode
+                  ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                  : 'bg-[#1e3a5f] border-[#1e3a5f] text-white'
+                : isStageMode
+                  ? 'bg-slate-900 border-slate-700 text-slate-300'
+                  : 'bg-slate-100 border-slate-200 text-slate-700'
+            "
+            title="Peta Fretboard Bass 4/5 Senar"
+          >
+            <Sliders class="w-3.5 h-3.5" />
+          </button>
+
+          <!-- Silent Pulse Toggle -->
+          <button
+            id="btn-fv-pulse"
+            type="button"
+            @click="showPulse = !showPulse"
+            class="p-1.5 rounded-lg border cursor-pointer"
+            :class="
+              showPulse
+                ? isStageMode
+                  ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                  : 'bg-sky-600 border-sky-600 text-white'
+                : isStageMode
+                  ? 'bg-slate-900 border-slate-700 text-slate-300'
+                  : 'bg-slate-100 border-slate-200 text-slate-700'
+            "
+            title="Visual Tempo & Tap BPM"
+          >
+            <Activity class="w-3.5 h-3.5" />
+          </button>
+
+          <!-- Font Size -->
+          <div
+            class="inline-flex items-center rounded-lg border p-0.5 text-[11px] font-bold"
             :class="isStageMode ? 'bg-slate-900 border-slate-700' : 'bg-slate-100 border-slate-200'"
           >
             <button
               type="button"
               @click="adjustFontSize(-1)"
               :disabled="fontSize <= 11"
-              class="px-2 py-0.5 rounded-md disabled:opacity-35 cursor-pointer"
+              class="px-1.5 py-0.5 rounded-md disabled:opacity-35 cursor-pointer"
             >
               A-
             </button>
@@ -618,11 +808,13 @@ function handleResetSeed() {
               type="button"
               @click="adjustFontSize(1)"
               :disabled="fontSize >= 24"
-              class="px-2 py-0.5 rounded-md disabled:opacity-35 cursor-pointer"
+              class="px-1.5 py-0.5 rounded-md disabled:opacity-35 cursor-pointer"
             >
               A+
             </button>
           </div>
+
+          <!-- Stage Mode -->
           <button
             type="button"
             @click="isStageMode = !isStageMode"
@@ -636,20 +828,6 @@ function handleResetSeed() {
           >
             <Sun v-if="isStageMode" class="w-3.5 h-3.5" />
             <Moon v-else class="w-3.5 h-3.5" />
-          </button>
-          <button
-            v-if="activePage === 'songs' && activeSong"
-            type="button"
-            @click="isFullVertical = false; isEditing = true"
-            class="p-1.5 rounded-lg border cursor-pointer"
-            :class="
-              isStageMode
-                ? 'bg-slate-900 border-slate-700 text-sky-300'
-                : 'bg-sky-50 border-sky-200 text-sky-800'
-            "
-            title="Edit Lagu"
-          >
-            <Pencil class="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
@@ -694,13 +872,12 @@ function handleResetSeed() {
                 Chord Lagu Sion Bass
               </h1>
               <p class="text-[11px] leading-tight truncate opacity-75 hidden sm:block">
-                Notasi Angka Bass · Rundown-First Supabase Sync
+                Notasi Angka Bass · Fretboard 4/5 Senar · Rundown Sync
               </p>
             </div>
           </div>
         </div>
 
-        <!-- Right Controls: Font Size, Stage Mode, Cloud, Backup -->
         <div class="flex items-center gap-1.5 shrink-0">
           <div
             class="inline-flex items-center rounded-xl border p-0.5 text-xs font-bold"
@@ -745,7 +922,7 @@ function handleResetSeed() {
                 ? 'bg-amber-400/15 border-amber-400/40 text-amber-300 hover:bg-amber-400/25'
                 : 'bg-white/10 border-white/15 text-white hover:bg-white/20'
             "
-            :title="isStageMode ? 'Matikan Stage Mode' : 'Aktifkan Stage Mode (Dark)'"
+            :title="isStageMode ? 'Matikan Stage Mode' : 'Aktifkan Stage Mode (Dark + Layar Nyala)'"
           >
             <Sun v-if="isStageMode" class="w-3.5 h-3.5" />
             <Moon v-else class="w-3.5 h-3.5" />
@@ -796,7 +973,7 @@ function handleResetSeed() {
         </div>
       </div>
 
-      <!-- PRIMARY PAGE NAVIGATION TABS (Rundown | Daftar Lagu) -->
+      <!-- PRIMARY PAGE NAVIGATION TABS -->
       <div
         class="border-t"
         :class="isStageMode ? 'border-slate-800/80 bg-[#09101f]' : 'border-white/10 bg-[#183152]'"
@@ -851,6 +1028,7 @@ function handleResetSeed() {
       "
     >
       <RundownPage
+        ref="rundownPageRef"
         :songs="songs"
         :rundown="rundown"
         :is-stage-mode="isStageMode"
@@ -862,11 +1040,16 @@ function handleResetSeed() {
         :cloud-busy="cloudBusy"
         :last-sync-text="lastSyncText"
         :full-vertical="isFullVertical && !isEditing"
+        :show-fretboard="showFretboard"
+        :show-pulse="showPulse"
         @update:rundown="rundown = $event"
         @update:notation-mode="notationMode = $event"
         @update:smart-wrap="smartWrap = $event"
         @update:full-vertical="isFullVertical = $event"
+        @update:show-fretboard="showFretboard = $event"
+        @update:show-pulse="showPulse = $event"
         @set-transpose="handleSetTranspose"
+        @save-song-bpm="handleSaveSongBpm"
         @edit-song="editSongFromRundown"
         @open-add-song="showAddModal = true"
         @cloud-pull="pullRundownFromCloud({ force: true, silent: false })"
@@ -887,6 +1070,7 @@ function handleResetSeed() {
         <div class="min-w-0">
           <div class="text-[11px] font-bold uppercase tracking-wider opacity-70">
             Lagu Sion No. {{ activeSong.number }} · {{ activeSong.timeSignature || '4/4' }}
+            <span v-if="activeSong.bpm" class="font-chord">· {{ activeSong.bpm }} BPM</span>
           </div>
           <h2 class="text-lg sm:text-xl font-extrabold leading-tight truncate mt-0.5">
             {{ activeSong.title }}
@@ -926,6 +1110,22 @@ function handleResetSeed() {
         </div>
       </div>
 
+      <VisualPulseBar
+        v-if="showPulse"
+        :bpm="activeSong.bpm"
+        :time-signature="activeSong.timeSignature || '4/4'"
+        :is-stage-mode="isStageMode"
+        :can-save-bpm="true"
+        @save-bpm="handleSaveSongBpm({ songId: activeSong.id, bpm: $event })"
+      />
+
+      <BassFretboard
+        v-if="showFretboard"
+        :active-key="activeKey"
+        :notation-mode="notationMode"
+        :is-stage-mode="isStageMode"
+      />
+
       <ChordSheetViewer
         :song="activeSong"
         :active-key="activeKey"
@@ -938,9 +1138,8 @@ function handleResetSeed() {
       />
     </div>
 
-    <!-- ==================== PAGE: DAFTAR LAGU ==================== -->
+    <!-- ==================== PAGE: DAFTAR LAGU (NORMAL) ==================== -->
     <template v-else>
-      <!-- MOBILE QUICK SEARCH & SONG SWITCHER BAR (< lg) -->
       <div
         class="lg:hidden sticky top-[98px] z-20 border-b px-3 py-2 transition-colors"
         :class="
@@ -1072,7 +1271,6 @@ function handleResetSeed() {
 
       <!-- MAIN WORKSPACE -->
       <div class="flex-1 w-full max-w-6xl mx-auto flex min-h-0">
-        <!-- DESKTOP LEFT SIDEBAR -->
         <aside
           class="hidden lg:flex lg:flex-col w-80 shrink-0 border-r p-4 gap-3"
           :class="
@@ -1171,13 +1369,13 @@ function handleResetSeed() {
                 <div class="text-sm font-bold leading-snug truncate">{{ s.title }}</div>
                 <div class="text-[11px] font-chord opacity-75 mt-0.5">
                   Do = {{ s.key }} · {{ s.timeSignature || '4/4' }}
+                  <span v-if="s.bpm">· {{ s.bpm }} BPM</span>
                 </div>
               </div>
             </button>
           </div>
         </aside>
 
-        <!-- MAIN SONG DISPLAY & EDITOR PANE -->
         <main class="flex-1 min-w-0 p-3 sm:p-5 lg:p-6" @click="showSearchDropdown = false">
           <div
             v-if="!activeSong"
@@ -1210,9 +1408,9 @@ function handleResetSeed() {
             @delete="handleDeleteSong"
           />
 
-          <div v-else class="space-y-4">
+          <div v-else class="space-y-3">
             <div
-              class="rounded-2xl border p-4 sm:p-5 space-y-4 transition-colors"
+              class="rounded-2xl border p-4 sm:p-5 space-y-3.5 transition-colors"
               :class="
                 isStageMode
                   ? 'bg-slate-900/95 border-slate-800'
@@ -1240,7 +1438,7 @@ function handleResetSeed() {
                           : 'bg-slate-50 border-slate-200 text-slate-600'
                       "
                     >
-                      Birama {{ activeSong.timeSignature || '4/4' }}
+                      {{ activeSong.timeSignature || '4/4' }}
                     </span>
                     <span
                       v-if="semitoneOffset !== 0"
@@ -1308,7 +1506,7 @@ function handleResetSeed() {
               </div>
 
               <div
-                class="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t"
+                class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t"
                 :class="isStageMode ? 'border-slate-800' : 'border-slate-100'"
               >
                 <div class="flex items-center gap-1.5 flex-wrap">
@@ -1325,11 +1523,6 @@ function handleResetSeed() {
                       type="button"
                       @click="stepTranspose(-1)"
                       class="p-1.5 rounded-lg transition-colors cursor-pointer"
-                      :class="
-                        isStageMode
-                          ? 'hover:bg-slate-800 text-slate-300'
-                          : 'hover:bg-slate-200/70 text-slate-700'
-                      "
                       title="Turunkan ½ nada"
                     >
                       <ChevronLeft class="w-4 h-4" />
@@ -1359,11 +1552,6 @@ function handleResetSeed() {
                       type="button"
                       @click="stepTranspose(1)"
                       class="p-1.5 rounded-lg transition-colors cursor-pointer"
-                      :class="
-                        isStageMode
-                          ? 'hover:bg-slate-800 text-slate-300'
-                          : 'hover:bg-slate-200/70 text-slate-700'
-                      "
                       title="Naikkan ½ nada"
                     >
                       <ChevronRight class="w-4 h-4" />
@@ -1374,20 +1562,15 @@ function handleResetSeed() {
                     v-if="semitoneOffset !== 0"
                     type="button"
                     @click="resetTranspose"
-                    class="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
-                    :class="
-                      isStageMode
-                        ? 'text-sky-400 hover:bg-slate-800'
-                        : 'text-sky-700 hover:bg-sky-50'
-                    "
-                    title="Kembali ke nada dasar asli"
+                    class="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                    :class="isStageMode ? 'text-sky-400' : 'text-sky-700'"
                   >
                     <RotateCcw class="w-3.5 h-3.5" />
                     Reset
                   </button>
                 </div>
 
-                <div class="flex items-center gap-2 flex-wrap">
+                <div class="flex items-center gap-1.5 flex-wrap">
                   <div
                     class="inline-flex p-0.5 rounded-xl border text-xs font-bold"
                     :class="
@@ -1402,37 +1585,71 @@ function handleResetSeed() {
                       id="btn-mode-angka"
                       type="button"
                       @click="notationMode = 'angka'"
-                      class="px-3 py-1.5 rounded-lg transition-all cursor-pointer"
+                      class="px-2.5 py-1.5 rounded-lg transition-all cursor-pointer"
                       :class="
                         notationMode === 'angka'
                           ? isStageMode
-                            ? 'bg-amber-400 text-slate-950 shadow-xs'
-                            : 'bg-[#1e3a5f] text-white shadow-xs'
-                          : isStageMode
-                            ? 'text-slate-400 hover:text-slate-200'
-                            : 'text-slate-600 hover:text-slate-900'
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-[#1e3a5f] text-white'
+                          : 'opacity-65'
                       "
                     >
-                      Notasi Angka
+                      Angka
                     </button>
                     <button
                       id="btn-mode-huruf"
                       type="button"
                       @click="notationMode = 'huruf'"
-                      class="px-3 py-1.5 rounded-lg transition-all cursor-pointer"
+                      class="px-2.5 py-1.5 rounded-lg transition-all cursor-pointer"
                       :class="
                         notationMode === 'huruf'
                           ? isStageMode
-                            ? 'bg-amber-400 text-slate-950 shadow-xs'
-                            : 'bg-[#1e3a5f] text-white shadow-xs'
-                          : isStageMode
-                            ? 'text-slate-400 hover:text-slate-200'
-                            : 'text-slate-600 hover:text-slate-900'
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-[#1e3a5f] text-white'
+                          : 'opacity-65'
                       "
                     >
-                      Chord Huruf
+                      Huruf
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    @click="showFretboard = !showFretboard"
+                    class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border cursor-pointer"
+                    :class="
+                      showFretboard
+                        ? isStageMode
+                          ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                          : 'bg-[#1e3a5f] border-[#1e3a5f] text-white'
+                        : isStageMode
+                          ? 'bg-slate-950 border-slate-700 text-slate-300'
+                          : 'bg-slate-50 border-slate-200 text-slate-700'
+                    "
+                    title="Peta Fretboard Bass 4/5 Senar"
+                  >
+                    <Sliders class="w-3.5 h-3.5" />
+                    <span>Fret</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    @click="showPulse = !showPulse"
+                    class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border cursor-pointer"
+                    :class="
+                      showPulse
+                        ? isStageMode
+                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                          : 'bg-sky-600 border-sky-600 text-white'
+                        : isStageMode
+                          ? 'bg-slate-950 border-slate-700 text-slate-300'
+                          : 'bg-slate-50 border-slate-200 text-slate-700'
+                    "
+                    title="Visual Pulse & Tap Tempo"
+                  >
+                    <Activity class="w-3.5 h-3.5" />
+                    <span>{{ activeSong.bpm || 'BPM' }}</span>
+                  </button>
 
                   <button
                     id="btn-toggle-wrap"
@@ -1448,13 +1665,29 @@ function handleResetSeed() {
                           ? 'bg-slate-950 border-slate-800 text-slate-500'
                           : 'bg-slate-50 border-slate-200 text-slate-400'
                     "
-                    :title="smartWrap ? 'Auto-Wrap Aktif (Rapi di Layar HP)' : 'Mode Baris Utuh (Scroll Horizontal)'"
+                    title="Auto-wrap rapi di layar HP"
                   >
                     <WrapText class="w-4 h-4" />
                   </button>
                 </div>
               </div>
             </div>
+
+            <VisualPulseBar
+              v-if="showPulse"
+              :bpm="activeSong.bpm"
+              :time-signature="activeSong.timeSignature || '4/4'"
+              :is-stage-mode="isStageMode"
+              :can-save-bpm="true"
+              @save-bpm="handleSaveSongBpm({ songId: activeSong.id, bpm: $event })"
+            />
+
+            <BassFretboard
+              v-if="showFretboard"
+              :active-key="activeKey"
+              :notation-mode="notationMode"
+              :is-stage-mode="isStageMode"
+            />
 
             <ChordSheetViewer
               :song="activeSong"
@@ -1605,7 +1838,7 @@ function handleResetSeed() {
     <Transition name="fade">
       <div
         v-if="toastMessage"
-        class="fixed bottom-5 right-4 z-50 flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold shadow-lg border"
+        class="fixed bottom-16 right-4 z-50 flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold shadow-lg border"
         :class="
           isStageMode
             ? 'bg-slate-800 border-slate-700 text-emerald-300'

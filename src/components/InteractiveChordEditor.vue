@@ -37,6 +37,8 @@ const number = ref(props.song.number || '')
 const title = ref(props.song.title || '')
 const keySignature = ref(props.song.key || 'C')
 const timeSignature = ref(props.song.timeSignature || '4/4')
+const bpm = ref(props.song.bpm || '')
+const notes = ref(props.song.notes || '')
 const rawContent = ref(props.song.content || '')
 const blocks = ref(parseSongContent(props.song.content || ''))
 
@@ -102,6 +104,8 @@ watch(
     title.value = props.song.title || ''
     keySignature.value = props.song.key || 'C'
     timeSignature.value = props.song.timeSignature || '4/4'
+    bpm.value = props.song.bpm || ''
+    notes.value = props.song.notes || ''
     rawContent.value = props.song.content || ''
     blocks.value = parseSongContent(props.song.content || '')
     selectDefaultBlock()
@@ -403,12 +407,15 @@ function removeBlock(bIdx) {
 
 function handleSave() {
   const finalContent = editMode.value === 'visual' ? serializeSongBlocks(blocks.value) : rawContent.value
+  const parsedBpm = Number(bpm.value)
   emit('save', {
     ...props.song,
     number: number.value.trim() || '0',
     title: title.value.trim() || 'Tanpa Judul',
     key: keySignature.value,
     timeSignature: timeSignature.value,
+    bpm: parsedBpm >= 40 && parsedBpm <= 220 ? parsedBpm : '',
+    notes: notes.value.trim(),
     content: finalContent,
     updatedAt: new Date().toISOString(),
   })
@@ -576,6 +583,41 @@ function handleSave() {
           >
             <option v-for="ts in TIME_SIGNATURES" :key="ts" :value="ts">{{ ts }}</option>
           </select>
+        </div>
+        <div class="col-span-1 sm:col-span-3">
+          <label class="block text-[11px] font-semibold uppercase tracking-wide opacity-65 mb-1"
+            >BPM</label
+          >
+          <input
+            v-model="bpm"
+            type="number"
+            min="40"
+            max="220"
+            inputmode="numeric"
+            placeholder="84"
+            class="w-full rounded-lg border px-2.5 py-1.5 font-chord text-xs font-bold focus:outline-none focus:ring-2 focus:ring-sky-500/50"
+            :class="
+              isStageMode
+                ? 'bg-slate-950 border-slate-700 text-amber-300'
+                : 'bg-slate-50 border-slate-300 text-slate-900'
+            "
+          />
+        </div>
+        <div class="col-span-1 sm:col-span-9">
+          <label class="block text-[11px] font-semibold uppercase tracking-wide opacity-65 mb-1"
+            >Catatan Cue Bass</label
+          >
+          <input
+            v-model="notes"
+            type="text"
+            placeholder="Mis. Intro 1-4-5-1 · Masuk setelah bait 1 · Ending rit."
+            class="w-full rounded-lg border px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500/50"
+            :class="
+              isStageMode
+                ? 'bg-slate-950 border-slate-700 text-slate-200 placeholder:text-slate-600'
+                : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400'
+            "
+          />
         </div>
       </div>
     </div>

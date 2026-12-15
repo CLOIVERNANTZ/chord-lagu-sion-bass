@@ -22,6 +22,8 @@ const number = ref('')
 const title = ref('')
 const keySignature = ref('D')
 const timeSignature = ref('4/4')
+const bpm = ref('')
+const notes = ref('')
 const addToRundown = ref(true)
 const errorMsg = ref('')
 const pasteFeedback = ref('')
@@ -165,6 +167,7 @@ function submitSong() {
     return
   }
 
+  const parsedBpm = Number(bpm.value)
   emit('create', {
     song: {
       id: `ls-${number.value.trim()}-${Date.now()}`,
@@ -172,6 +175,8 @@ function submitSong() {
       title: title.value.trim(),
       key: keySignature.value,
       timeSignature: timeSignature.value,
+      bpm: parsedBpm >= 40 && parsedBpm <= 220 ? parsedBpm : '',
+      notes: notes.value.trim(),
       content: finalContent,
       updatedAt: new Date().toISOString(),
     },
@@ -403,6 +408,39 @@ function submitSong() {
                   isStageMode
                     ? 'bg-slate-950 border-slate-700 text-white'
                     : 'bg-slate-50 border-slate-300 text-slate-900'
+                "
+              />
+            </div>
+            <div class="col-span-4 sm:col-span-3">
+              <label class="block text-[11px] font-semibold uppercase opacity-65 mb-1">BPM</label>
+              <input
+                v-model="bpm"
+                type="number"
+                min="40"
+                max="220"
+                inputmode="numeric"
+                placeholder="84"
+                class="w-full rounded-xl border px-2.5 py-1.5 font-chord text-xs font-bold focus:outline-none"
+                :class="
+                  isStageMode
+                    ? 'bg-slate-950 border-slate-700 text-amber-300'
+                    : 'bg-slate-50 border-slate-300 text-slate-900'
+                "
+              />
+            </div>
+            <div class="col-span-8 sm:col-span-9">
+              <label class="block text-[11px] font-semibold uppercase opacity-65 mb-1"
+                >Catatan Cue Bass (Opsional)</label
+              >
+              <input
+                v-model="notes"
+                type="text"
+                placeholder="Mis. Intro 1-4-5-1 · Masuk setelah bait 1 · Ending rit."
+                class="w-full rounded-xl border px-2.5 py-1.5 text-xs font-medium focus:outline-none"
+                :class="
+                  isStageMode
+                    ? 'bg-slate-950 border-slate-700 text-slate-200 placeholder:text-slate-600'
+                    : 'bg-slate-50 border-slate-300 text-slate-800 placeholder:text-slate-400'
                 "
               />
             </div>

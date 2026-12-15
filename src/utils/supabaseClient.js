@@ -21,9 +21,13 @@ create table if not exists public."chord-lagu" (
   title text not null,
   key text not null default 'C',
   time_signature text not null default '4/4',
+  bpm integer,
+  notes text default '',
   content text not null,
   updated_at timestamptz not null default now()
 );
+alter table public."chord-lagu" add column if not exists bpm integer;
+alter table public."chord-lagu" add column if not exists notes text default '';
 create index if not exists idx_chord_lagu_number on public."chord-lagu" (number);
 create index if not exists idx_chord_lagu_title on public."chord-lagu" (title);
 
@@ -188,13 +192,15 @@ function dbRowToSong(row) {
     title: String(row.title ?? 'Tanpa Judul'),
     key: String(row.key ?? 'C'),
     timeSignature: String(row.time_signature ?? row.timeSignature ?? '4/4'),
+    bpm: row.bpm ? Number(row.bpm) : '',
+    notes: String(row.notes ?? ''),
     content: String(row.content ?? ''),
     updatedAt: row.updated_at || row.updatedAt || new Date().toISOString(),
   }
 }
 
-function songToDbRow(song) {
-  return {
+function songToDbRow(song, includeExtras = true) {
+  const base = {
     id: String(song.id),
     number: String(song.number ?? '0'),
     title: String(song.title ?? 'Tanpa Judul'),
@@ -203,6 +209,12 @@ function songToDbRow(song) {
     content: String(song.content ?? ''),
     updated_at: song.updatedAt || new Date().toISOString(),
   }
+  if (includeExtras) {
+    const parsedBpm = Number(song.bpm)
+    base.bpm = parsedBpm >= 40 && parsedBpm <= 220 ? parsedBpm : null
+    base.notes = String(song.notes ?? '').trim()
+  }
+  return base
 }
 
 /**
@@ -300,21 +312,50 @@ export async function publishActiveRundown(cfg, rundownItems, allLocalSongs) {
   return { version: nextVersion, songCount: referencedSongs.length, slotCount: rundownItems.length }
 }
 
+function isMissingColumnError(err) {
+  const msg = String(err?.message || '').toLowerCase()
+  return msg.includes('column') || msg.includes('bpm') || msg.includes('notes') || msg.includes('pgrst204')
+}
+
 export async function upsertSongCloud(cfg, song) {
-  await sbRequest(cfg, `${TABLE_SONGS}?on_conflict=id`, {
-    method: 'POST',
-    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-    body: JSON.stringify(songToDbRow(song)),
-  })
+  try {
+    await sbRequest(cfg, `${TABLE_SONGS}?on_conflict=id`, {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify(songToDbRow(song, true)),
+    })
+  } catch (err) {
+    if (isMissingColumnError(err)) {
+      await sbRequest(cfg, `${TABLE_SONGS}?on_conflict=id`, {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(songToDbRow(song, false)),
+      })
+      return
+    }
+    throw err
+  }
 }
 
 export async function upsertSongsBatch(cfg, songsList) {
   if (!songsList || songsList.length === 0) return
-  await sbRequest(cfg, `${TABLE_SONGS}?on_conflict=id`, {
-    method: 'POST',
-    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-    body: JSON.stringify(songsList.map(songToDbRow)),
-  })
+  try {
+    await sbRequest(cfg, `${TABLE_SONGS}?on_conflict=id`, {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify(songsList.map((s) => songToDbRow(s, true))),
+    })
+  } catch (err) {
+    if (isMissingColumnError(err)) {
+      await sbRequest(cfg, `${TABLE_SONGS}?on_conflict=id`, {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(songsList.map((s) => songToDbRow(s, false))),
+      })
+      return
+    }
+    throw err
+  }
 }
 
 export async function deleteSongCloud(cfg, songId) {
@@ -326,11 +367,10 @@ export async function deleteSongCloud(cfg, songId) {
 
 export async function searchSongsCloud(cfg, query = '', limit = 30) {
   const q = String(query || '').trim()
-  let endpoint = `${TABLE_SONGS}?select=id,number,title,key,time_signature,content,updated_at&order=number.asc&limit=${limit}`
-  if (q) {
-    const safe = encodeURIComponent(`*${q.replace(/[*,()]/g, '')}*`)
-    endpoint = `${TABLE_SONGS}?select=id,number,title,key,time_signature,content,updated_at&or=(number.ilike.${safe},title.ilike.${safe})&order=number.asc&limit=${limit}`
-  }
+  const filter = q
+    ? `&or=(number.ilike.${encodeURIComponent(`*${q.replace(/[*,()]/g, '')}*`)},title.ilike.${encodeURIComponent(`*${q.replace(/[*,()]/g, '')}*`)})`
+    : ''
+  const endpoint = `${TABLE_SONGS}?select=*${filter}&order=number.asc&limit=${limit}`
   const rows = await sbRequest(cfg, endpoint)
   return Array.isArray(rows) ? rows.map(dbRowToSong) : []
 }

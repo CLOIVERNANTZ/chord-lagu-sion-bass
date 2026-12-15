@@ -88,6 +88,8 @@ function parseAndValidatePayload(rawText) {
       title: String(item.title ?? 'Tanpa Judul').trim(),
       key: String(item.key ?? 'C').trim(),
       timeSignature: String(item.timeSignature ?? '4/4').trim(),
+      bpm: item.bpm ? Number(item.bpm) : '',
+      notes: String(item.notes ?? '').trim(),
       content: String(item.content ?? ''),
       updatedAt: item.updatedAt || new Date().toISOString(),
     }))
